@@ -76,8 +76,7 @@ class TestContract:
         assert payload["duration"] == 30
         assert payload["generate_audio"] is True
 
-        with pytest.raises(ValueError, match="custom_price_cny_per_million_tokens"):
-            tool.estimate_cost(payload)
+        assert tool.estimate_cost_cny(payload) == 45.36
 
 
 class TestTaskActions:
@@ -864,3 +863,48 @@ class TestOfficialCostFormula:
             if item["type"] == "audio_url"
         ]
         assert audio_items[0]["audio_url"]["url"] == audio_uri
+
+
+class TestSeedance25Pricing:
+    @pytest.mark.parametrize("resolution,without_video,with_video", [
+        ("480p", 70, 42), ("720p", 70, 42),
+        ("1080p", 77, 46), ("4k", 31, 19),
+    ])
+    def test_official_rates_and_actual_usage(self, resolution, without_video, with_video):
+        tool = SeedanceArkVideo()
+        inputs = {"model_variant": "2.5", "resolution": resolution, "duration": 5}
+        task = {"model": tool.MODEL_IDS["2.5"], "resolution": resolution,
+                "usage": {"completion_tokens": 1_000_000}}
+        for has_video, rate in [(False, without_video), (True, with_video)]:
+            params = dict(inputs)
+            if has_video:
+                params.update(reference_video_url="https://example.com/ref.mp4",
+                              reference_video_durations=[5])
+            assert tool.estimate_cost_cny(params) == round(
+                tool.estimate_token_usage(params) * rate / 1_000_000, 4)
+            assert tool._cost_from_task_cny(task, params) == rate
+
+    def test_vertical_fifteen_seconds_and_explicit_override(self):
+        tool = SeedanceArkVideo()
+        inputs = {"model_variant": "2.5", "resolution": "720p",
+                  "aspect_ratio": "9:16", "duration": 15}
+        assert tool.estimate_cost_cny(inputs) == 22.68
+        inputs["custom_price_cny_per_million_tokens"] = 50
+        assert tool.estimate_cost_cny(inputs) == 16.2
+        task = {"model": tool.MODEL_IDS["2.5"],
+                "usage": {"completion_tokens": 324_000}}
+        assert tool._cost_from_task_cny(task, inputs) == 16.2
+
+    def test_create_25_uses_builtin_price_without_override(self, monkeypatch):
+        monkeypatch.setenv("ARK_API_KEY", "fake-ark-key")
+        monkeypatch.setattr(
+            "requests.post",
+            lambda *args, **kwargs: _FakeResponse({"id": "task-25-priced"}),
+        )
+        result = SeedanceArkVideo().execute({
+            "task_action": "create", "model_variant": "2.5",
+            "prompt": "A balloon waves goodnight", "duration": 15,
+            "resolution": "720p", "aspect_ratio": "9:16",
+        })
+        assert result.success is True
+        assert result.data["task_id"] == "task-25-priced"
