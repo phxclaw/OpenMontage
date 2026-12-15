@@ -37,7 +37,7 @@ from tools.base_tool import (
 
 
 class SeedanceArkVideo(BaseTool):
-    """Generate Seedance 2.0 video through Volcengine Ark's official REST API."""
+    """Generate Seedance 2.0/2.5 video through Volcengine Ark's official REST API."""
 
     name = "seedance_ark"
     version = "0.2.0"
@@ -76,8 +76,13 @@ class SeedanceArkVideo(BaseTool):
     MAX_AUDIO_BYTES = 15 * 1024 * 1024
     MAX_REQUEST_BYTES = 64 * 1024 * 1024
 
-    # Official 2026-07-26 on-demand prices, CNY per million completion tokens.
+    # Official on-demand prices, CNY per million completion tokens.
+    # Verified 2026-12-01: https://ark.volcengine.com/docs/model-pricing
     PRICE_CNY_PER_MILLION = {
+        "2.5": {
+            "without_video": {"480p": 70.0, "720p": 70.0, "1080p": 77.0, "4k": 31.0},
+            "with_video": {"480p": 42.0, "720p": 42.0, "1080p": 46.0, "4k": 19.0},
+        },
         "standard": {
             "without_video": {
                 "480p": 46.0,
@@ -396,7 +401,9 @@ class SeedanceArkVideo(BaseTool):
     def estimate_cost_cny(self, inputs: dict[str, Any]) -> float:
         model, variant = self._resolve_model(inputs)
         del model
-        if variant is None or variant == "2.5":
+        if variant is None or (
+            variant == "2.5" and "custom_price_cny_per_million_tokens" in inputs
+        ):
             rate = self._get_custom_price(inputs, required=True)
             return round(
                 self.estimate_token_usage(inputs) * rate / 1_000_000,
@@ -1403,7 +1410,9 @@ class SeedanceArkVideo(BaseTool):
             or inputs.get("reference_video_urls")
             else "without_video"
         )
-        if variant is None:
+        if variant is None or (
+            variant == "2.5" and "custom_price_cny_per_million_tokens" in inputs
+        ):
             if "custom_price_cny_per_million_tokens" not in inputs:
                 return None
             rate = self._get_custom_price(inputs, required=False)

@@ -300,10 +300,13 @@ The adapter supports:
 - pre-submit dry-run and token-based cost estimates
 
 Seedance 2.5 accepts up to 30 image, 10 video, and 10 audio references.
-Select it with `model: "2.5"` (or its exact model ID). Because the public
-documentation does not establish a stable default token price for this model,
-OpenMontage requires `custom_price_cny_per_million_tokens` before presenting a
-cost estimate; unknown pricing is never reported as free.
+Select it with `model: "2.5"` (or its exact model ID). Official token pricing is built in (verified 2026-12-01): without/with video input,
+480p and 720p cost 70/42 CNY per million completion tokens, 1080p costs 77/46,
+and 4K costs 31/19. The adapter currently submits 2.5 at 480p/720p only; listing
+a price does not enable additional output resolutions. A 15-second 720p 9:16
+clip without video input is estimated at 22.68 CNY. Actual cost uses returned
+`usage.completion_tokens`; reference-video minimum token charges can affect estimates.
+An explicit `custom_price_cny_per_million_tokens` remains available for negotiated 2.5 pricing.
 
 Local reference videos are intentionally rejected because the public API does not document video Data URI support. Use a provider-accessible HTTPS URL or an Ark asset reference instead.
 
@@ -315,9 +318,9 @@ The asynchronous API flow is:
 
 Queued tasks can be cancelled with `DELETE /contents/generations/tasks/{id}`. Task records are retained for a limited period, and successful result URLs are short-lived, so the tool downloads outputs promptly.
 
-Ark bills Seedance by completion tokens. Rates vary by model, resolution, and whether the request includes reference video. OpenMontage estimates cost before submission and reconciles against provider-returned usage when available. Check the Ark console for current rates before a paid run; custom endpoint IDs and Seedance 2.5 require an explicit custom price so unknown pricing is never treated as free.
+Ark bills Seedance by completion tokens. Rates vary by model, resolution, and whether the request includes reference video. OpenMontage estimates cost before submission and reconciles against provider-returned usage when available. Check the Ark console for current rates before a paid run; custom endpoint IDs and unknown models require an explicit custom price so unknown pricing is never treated as free.
 
-Official references: [Seedance model list](https://www.volcengine.com/docs/82379/1366799), [create task](https://www.volcengine.com/docs/82379/1520757?lang=zh), [query task](https://www.volcengine.com/docs/82379/1521309?lang=zh).
+Official references: [current model pricing](https://ark.volcengine.com/docs/model-pricing), [Seedance model list](https://www.volcengine.com/docs/82379/1366799), [create task](https://www.volcengine.com/docs/82379/1520757?lang=zh), [query task](https://www.volcengine.com/docs/82379/1521309?lang=zh).
 
 ---
 
