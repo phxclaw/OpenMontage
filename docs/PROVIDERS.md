@@ -108,6 +108,8 @@ XAI_API_KEY=                 # xAI Grok image generation/editing + Grok video ge
 DOUBAO_SPEECH_API_KEY=       # Volcengine Doubao Speech TTS (strong Mandarin narration)
 DOUBAO_SPEECH_VOICE_TYPE=    # Default Doubao speaker/voice type
 DASHSCOPE_API_KEY=           # Alibaba DashScope (Qwen image gen, TTS, ASR with word timestamps)
+DASHSCOPE_WORKSPACE_ID=      # Model Studio workspace ID — required (with the key and region) for happywan_dashscope_video
+DASHSCOPE_REGION=            # cn-beijing | ap-southeast-1 | ap-northeast-1 | eu-central-1 | us-east-1 | cn-hongkong
 
 # AZURE AI SPEECH (optional cloud STT + TTS; one key unlocks both directions)
 AZURE_SPEECH_KEY=            # Azure AI Speech — azure_stt (Fast Transcription) + azure_tts (neural narration)
@@ -159,7 +161,7 @@ speculative model strings.
 | **Gemini Omni Flash** | Google `gemini_omni_video` (`gemini-omni-1.1-flash`) | `gemini_omni_fal` (T2V, I2V, references, editing) | `runway_video` model `gemini_omni_flash` | Legacy `GeminiVideoOmni` mapping is not a stable 1.1 fallback; migrate separately to `GeminiVideoOmniV2` | Not available as local weights |
 | **Seedance 2.5** | Volcengine `seedance_ark` model variant `2.5` | `seedance_video` model version `2.5` | `runway_video` model `seedance2_5` | `ByteDance2TextToVideoNode` (hosted, paid credits) | Not available as local weights |
 | **MiniMax H3** | `minimax_video` model `MiniMax-H3` | `minimax_fal_video` (`hailuo-03`) | `runway_video` model `hailuo3` | `MinimaxHailuo03TextToVideoNode` (hosted, paid credits) | Supported with official open weights and an exported API workflow |
-| **HappyWan** | Alibaba Model Studio (`happywan`, `happywan-prime`); no direct adapter yet | `happywan_fal_video` (T2V, I2V with optional last frame, references incl. video/audio; 2–45 s, native audio) | Not offered | Not offered | Not available as local weights |
+| **HappyWan** | Alibaba Model Studio `happywan_dashscope_video` (`happywan`, `happywan-prime`, `happywan-prime-us`; T2V, first/last frame, references incl. video/audio, edit, extend) | `happywan_fal_video` (T2V, I2V with optional last frame, references incl. video/audio; 2–45 s, native audio) | Not offered | Not offered | Not available as local weights |
 | **Pika H3 Flex** | Pika API `pika_video` model `pika-h3-flex` | Not offered | Not offered | Not offered | Open-weight LoRA adapters on Hugging Face for a MiniMax H3 ComfyUI graph via `comfyui_video` custom workflows (community path, unverified) |
 
 ComfyUI Partner Nodes run inside the ComfyUI graph but call hosted services;
@@ -361,6 +363,104 @@ The ASR tool (`qwen3-asr-flash-filetrans`) uses an async submit-poll pattern. Au
 
 ---
 
+### Alibaba Model Studio — Official HappyWan Video Generation
+
+> **Official direct HappyWan API.** Calls Alibaba Cloud Model Studio (Bailian / 百炼) without a gateway. It coexists with `happywan_fal_video`; nothing about the fal path or selector defaults changes.
+
+**Tool unlocked:** `happywan_dashscope_video`
+
+**Env vars:** `DASHSCOPE_API_KEY` + `DASHSCOPE_WORKSPACE_ID` + `DASHSCOPE_REGION` (all three required)
+
+#### Setup
+
+HappyWan is served **only** from the workspace-dedicated domain `{WorkspaceId}.{region}.maas.aliyuncs.com`. The shared `dashscope.aliyuncs.com` domain used by the Qwen tools does not serve it, so the API key alone is not enough.
+
+1. In the Alibaba Cloud Model Studio (百炼) console, confirm HappyWan is available in your region and create an API key **in that same region**
+2. Copy the workspace ID of the workspace that owns the key
+3. Add to `.env`:
+
+```bash
+DASHSCOPE_API_KEY=...                # key only, no "Bearer " prefix
+DASHSCOPE_WORKSPACE_ID=...           # bare ID — not a URL or domain
+DASHSCOPE_REGION=cn-beijing          # cn-beijing | ap-southeast-1 | ap-northeast-1 | eu-central-1 | us-east-1 | cn-hongkong
+```
+
+The model, endpoint and API key must all belong to the same region; cross-region calls fail. The tool reports `unavailable` until all three values are present and valid. There is no base-URL override: the host is always built from a validated workspace ID and a region from the list above, and authenticated requests never follow redirects, so the key cannot be sent anywhere else.
+
+#### Models and capabilities
+
+| `model_variant` | Official model | Notes |
+|-----------------|----------------|-------|
+| `standard` (default) | `happywan` | Standard |
+| `prime` | `happywan-prime` | Faster, same capabilities |
+| `prime-us` | `happywan-prime-us` | Faster, same capabilities |
+
+All models: 2–45 s (or `duration: -1` / `"auto"` for smart duration), 480p / 720p / 1080p, `aspect_ratio` `adaptive` / 21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16, native audio, mp4 or mov, optional last-frame return.
+
+| `operation` | Inputs | Rules |
+|-------------|--------|-------|
+| `text_to_video` | `prompt` | No media |
+| `image_to_video` | `reference_image_url`/`_path` (first frame) and/or `end_image_url`/`_path` (last frame) | First only, last only, or both; cannot mix with references |
+| `reference_to_video` | `reference_image_urls`/`_paths` (≤ 50), `reference_video_urls` (≤ 10), `reference_audio_urls`/`_paths` (≤ 10) | Any combination; refer to them in the prompt as 图 1 / 视频 1 / 音频 1, numbered per type in list order |
+| `video_edit` | at least one `reference_video_urls` (+ optional images/audio) | `aspect_ratio` adaptive, `duration` -1 |
+| `video_extend` | `reference_video_urls` only | `aspect_ratio` adaptive |
+
+**Local files.** Local images (≤ 30 MB, 240–8000 px per side, aspect ≤ 8:1) and local wav/mp3 audio (≤ 15 MB, 2–45 s) are validated and sent inline as Base64 Data URIs. The API does not accept Base64 or local **video**: pass a public `http(s)` URL or an `oss://` temporary URL from Model Studio's file-upload API. The tool refuses to inline more than 64 MB per request (an OpenMontage guard — Alibaba only says not to Base64 large files).
+
+**OpenMontage defaults** are 720p and 5 seconds. The API's own defaults (1080P, smart duration up to 45 s) are its most expensive choices, so an unspecified request stays small.
+
+#### Usage
+
+```python
+from tools.video.happywan_dashscope_video import HappyWanDashscopeVideo
+
+happywan_dashscope_video = HappyWanDashscopeVideo()
+
+# Free, offline preflight: validates config + inputs, sends nothing.
+print(happywan_dashscope_video.dry_run({"prompt": "月光下屋顶上奔跑的小猫", "model_variant": "prime"}))
+
+# First + last frame from local files (paid).
+result = happywan_dashscope_video.execute({
+    "model_variant": "prime",
+    "prompt": "南瓜缓缓裂开，透出金光",
+    "reference_image_path": "projects/my-video/assets/images/first.png",
+    "end_image_path": "projects/my-video/assets/images/last.png",
+    "resolution": "720p",
+    "duration": 5,
+    "output_path": "projects/my-video/assets/video/pumpkin.mp4",
+})
+```
+
+Through the selector, pin this adapter with `preferred_tool` and pick the model with `model_variant`. `{"model": "happywan"}` on its own still routes to `happywan_fal_video`, exactly as before:
+
+```python
+from tools.video.video_selector import VideoSelector
+
+VideoSelector().execute({
+    "preferred_tool": "happywan_dashscope_video",
+    "model_variant": "prime",
+    "prompt": "A golden retriever running on a sunny beach",
+    "output_path": "projects/my-video/assets/video/beach.mp4",
+})
+```
+
+#### Async tasks and recovery
+
+`task_action: "generate"` (default) creates the task, polls every 15 s (up to `timeout_seconds`, default 1800) and downloads the result. Result URLs and task IDs expire after 24 hours, so the file is saved immediately.
+
+A create is never retried automatically. If polling times out or the download fails, the result carries the `task_id` with `recovery_action: "query"` — resume with `{"task_action": "query", "task_id": "...", "output_path": "..."}` instead of submitting (and paying) again. `task_action: "create"` submits without waiting. Task cancellation is not implemented because it is not part of the verified reference.
+
+#### Pricing
+
+Alibaba's HappyWan API reference publishes **no unit price**, so OpenMontage builds none in and never guesses one. What the reference does establish: billing follows `usage.duration` — output seconds **plus** input reference-video seconds — and audio on/off costs the same.
+
+- Without a rate: `estimate_cost` raises `PriceQuoteRequired`, `dry_run` reports `cost_status: "quote_required"`, and results carry `cost_usd: null` with `cost_status: "unquoted"`.
+- With `price_per_second_usd` (your own rate from the Model Studio console for that model, region and resolution): the pre-submit estimate is an upper bound (smart duration counts as 45 s of output, and reference videos without `reference_video_durations` count as 45 s of input), and the final cost is `rate × usage.duration` as reported by the API.
+
+Official reference (verified 2026-12-15): [HappyWan video generation API](https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference).
+
+---
+
 ### Tencent Hunyuan Cloud — Image Generation
 
 > **Chinese-friendly first-party image generation.** `hunyuan_image` accesses
@@ -420,6 +520,7 @@ No subscription — pure pay-as-you-go, no minimum spend.
 | MiniMax H3 (`hailuo-03`) | endpoint-dependent | 4–15 seconds |
 | HappyWan (`happywan_fal_video`) | $0.05 / $0.10 / $0.20 per sec at 480p / 720p / 1080p, plus reference video seconds in `reference_to_video` at the same rate | 5–20 seconds |
 | HappyWan Prime | $0.068 / $0.14 / $0.28 per sec at 480p / 720p / 1080p, plus reference video at $0.0408 / $0.084 / $0.168 per sec | 3.5–15 seconds |
+| HappyWan official (`happywan_dashscope_video`) | Not published in Alibaba's API reference — unquoted unless you pass your console rate as `price_per_second_usd` | — |
 | Veo 3 | $0.40/sec | 2.5 seconds |
 | WAN 2.5 | $0.05/sec | 20 seconds |
 
@@ -1640,6 +1741,7 @@ These tools require only FFmpeg or Python packages — no GPU, no API key.
 | **Meshy** | `MESHY_API_KEY` | `meshy_3d` | Prepaid credits (5–30 per asset) |
 | **Kling Official** | `KLING_API_KEY` | `kling_official_video`, `kling_official_image`, `kling_tts`, `kling_avatar`, `kling_lip_sync` | Pay-as-you-go |
 | **Volcengine Ark** | `ARK_API_KEY` | `seedance_ark` | Pay-as-you-go |
+| **Alibaba Model Studio (HappyWan)** | `DASHSCOPE_API_KEY` + `DASHSCOPE_WORKSPACE_ID` + `DASHSCOPE_REGION` | `happywan_dashscope_video` | Pay-as-you-go (rate not published in the API reference) |
 | **MiniMax direct** | `MINIMAX_API_KEY` | `minimax_image`, `minimax_video` | Pay-as-you-go |
 | **Pika** | `PIKA_API_KEY` | `pika_video` | Prepaid, per output second ($0.01–0.08/s) |
 | **OpenAI** | `OPENAI_API_KEY` | `openai_tts`, `openai_image` | Paid only |

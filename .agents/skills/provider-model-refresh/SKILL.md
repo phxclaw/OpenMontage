@@ -24,7 +24,7 @@ model must fail rather than silently substitute a different model.
 | Gemini 3 Pro Image / Nano Banana Pro | google_imagen | gemini_fal_image, gemini_replicate_image, atlas_refresh_image |
 | Ideogram 4.5 / Precise Edit | ideogram_image | ideogram_fal_image |
 | Wan 3.0 | — | wan_fal_video, wan_atlas_video, wan_replicate_video |
-| HappyWan / HappyWan Prime | — | happywan_fal_video |
+| HappyWan / HappyWan Prime | happywan_dashscope_video | happywan_fal_video |
 | H3 Max | — | h3_max_video (fal) |
 | Kling O3 video (Standard / Pro / 4K) | kling_official_video is separate | kling_o3_fal_video |
 | Kling Image O3 | kling_official_image is separate | kling_o3_fal_image |
@@ -87,6 +87,18 @@ controls, higher price). All three operations take `duration` 2–45 (or null),
 `end_image_url`; `reference_to_video` takes `reference_image_urls`,
 `reference_video_urls` and `reference_audio_urls`. fal bills per output second
 by resolution, and `reference_to_video` also bills each second of reference video; launch discounts are temporary, so quote before production.
+
+`happywan_dashscope_video` is the official Alibaba Model Studio route. It is
+available only when `DASHSCOPE_API_KEY`, `DASHSCOPE_WORKSPACE_ID` and
+`DASHSCOPE_REGION` are all set, because HappyWan is served only from the
+workspace domain. Pin it with `preferred_tool` and choose `model_variant`
+`standard`, `prime` or `prime-us`; an exact `model` of `happywan` or
+`happywan-prime` still selects the fal adapter. Frames use
+`reference_image_url`/`_path` and `end_image_url`/`_path`, local images and
+audio are inlined, and reference video must be a public or `oss://` URL. It
+adds `video_edit` and `video_extend`. Alibaba's reference publishes no price:
+cost stays unquoted unless you pass `price_per_second_usd`. Read the
+`dashscope` skill before calling it.
 
 Kling O3 on fal exposes five video modes on each of `kling-o3-standard`,
 `kling-o3-pro`, and `kling-o3-4k`: `text_to_video`, `image_to_video`,
