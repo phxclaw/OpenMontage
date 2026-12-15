@@ -40,6 +40,7 @@ from tools._dashscope_happywan.request import (
     OUTPUT_FORMATS,
     BuiltRequest,
     build_request,
+    resolve_model,
 )
 from tools.base_tool import (
     BaseTool,
@@ -53,7 +54,6 @@ from tools.base_tool import (
     ToolStatus,
     ToolTier,
 )
-from tools.provider_pricing import PriceQuoteRequired
 
 _ACTIONS = ("generate", "create", "query")
 _DEFAULT_POLL_INTERVAL = 15.0  # the reference suggests ~15 s between queries
@@ -68,6 +68,16 @@ _USAGE_FIELDS = (
     "fps",
     "SR",
     "ratio",
+)
+_ESTIMATE_NOTE = (
+    "Upper bound before submission. Actual cost is computed from the task's "
+    "usage: usage.SR picks the tier, input and output seconds are priced "
+    "separately."
+)
+_QUERY_COST_NOTE = (
+    "Cost is computed from the task's usage. If the query response carries no "
+    "model, repeat model or model_variant so the published tariff can apply; "
+    "otherwise cost stays unquoted."
 )
 _RECOVERY_NOTE = (
     "Do not resubmit: call task_action=query with this task_id (valid 24 h) "
@@ -141,7 +151,7 @@ class HappyWanDashscopeVideo(BaseTool):
     not_good_for = [
         "offline generation",
         "local reference video (needs a public or oss:// URL)",
-        "budgeting without a console-verified per-second rate",
+        "budgeting outside cn-beijing without a console-verified per-second rate",
     ]
     fallback_tools = ["happywan_fal_video"]
 
@@ -200,12 +210,18 @@ class HappyWanDashscopeVideo(BaseTool):
             "endpoint_template": (
                 f"https://{WORKSPACE_PLACEHOLDER}.{{region}}.{DOMAIN_SUFFIX}"
             ),
-            "pricing_status": "unpublished_in_api_reference",
+            "pricing_status": "official_cny_tariff_cn_beijing_only",
+            "pricing": pricing.published_tariff(),
+            "pricing_fx_env": pricing.FX_ENV,
+            "pricing_override_field": pricing.RATE_FIELD,
             "verified_on": "2026-12-15",
         }
 
     def estimate_cost(self, inputs: dict[str, Any]) -> float:
-        """Upper bound from the caller's own rate; raises when none is given."""
+        """USD upper bound: caller rate, else the cn-beijing CNY tariff.
+
+        Raises ``PriceQuoteRequired`` when neither applies.
+        """
         return pricing.estimate_cost_usd(inputs)
 
     def estimate_runtime(self, inputs: dict[str, Any]) -> float:
@@ -236,6 +252,10 @@ class HappyWanDashscopeVideo(BaseTool):
             self._poll_settings(inputs)
             if action == "query":
                 validate_task_id(inputs.get("task_id"))
+                self._query_model(inputs)
+                if pricing.caller_rate(inputs) is None:
+                    pricing.cny_per_usd()
+                plan["cost_note"] = _QUERY_COST_NOTE
             else:
                 built = build_request(inputs)
                 self._output_path(inputs, built)
@@ -260,13 +280,18 @@ class HappyWanDashscopeVideo(BaseTool):
             if action not in _ACTIONS:
                 raise ValueError(f"task_action must be one of: {', '.join(_ACTIONS)}")
             rate = pricing.caller_rate(inputs)
+            if rate is None:
+                # A bad FX setting must fail here, not after a paid task.
+                pricing.cny_per_usd()
             interval, timeout = self._poll_settings(inputs)
             if action == "query":
                 task_id = validate_task_id(inputs.get("task_id"))
                 output_path = self._query_output_path(inputs)
+                self._query_model(inputs)
             else:
                 built = build_request(inputs)
                 output_path = self._output_path(inputs, built)
+                pricing.quote(inputs)
             endpoint = resolve_endpoint()
             api_key = resolve_api_key()
         except (TypeError, ValueError, OSError) as exc:
@@ -290,7 +315,7 @@ class HappyWanDashscopeVideo(BaseTool):
                 task_id = body["output"]["task_id"]
                 known = {"task_id": task_id}
                 if action == "create":
-                    return self._created(body, built, inputs, rate)
+                    return self._created(body, built, inputs)
                 task = client.poll_task(
                     endpoint,
                     api_key,
@@ -311,9 +336,8 @@ class HappyWanDashscopeVideo(BaseTool):
         body: dict[str, Any],
         built: BuiltRequest,
         inputs: dict[str, Any],
-        rate: float | None,
     ) -> ToolResult:
-        quote = self._quote(inputs)
+        quote = pricing.quote(inputs)
         return ToolResult(
             success=True,
             data={
@@ -324,13 +348,17 @@ class HappyWanDashscopeVideo(BaseTool):
                 "model": built.model,
                 "operation": built.operation,
                 "recovery_action": "query",
+                # Upper bound only; the task's own usage gives the real cost.
                 "cost_status": (
                     pricing.STATUS_UNQUOTED
-                    if rate is None
-                    else "caller_rate_upper_bound"
+                    if quote.cost_usd is None
+                    else quote.status
                 ),
+                "estimated_cost_usd": quote.cost_usd,
+                "estimated_cost_cny": quote.cost_cny,
+                "pricing": _plain(quote.pricing),
             },
-            cost_usd=quote["estimated_cost_usd"],
+            cost_usd=quote.cost_usd,
             model=built.model,
         )
 
@@ -381,7 +409,16 @@ class HappyWanDashscopeVideo(BaseTool):
 
         raw_usage = task.get("usage") if isinstance(task.get("usage"), dict) else {}
         usage = {key: raw_usage[key] for key in _USAGE_FIELDS if key in raw_usage}
-        cost_usd, cost_status = pricing.cost_from_usage(usage, rate)
+        cost = pricing.cost_from_usage(
+            usage,
+            rate,
+            model=model or self._query_model(inputs),
+            has_video_input=(
+                None
+                if built is None
+                else bool(built.media_counts.get("reference_video"))
+            ),
+        )
         output_format = str(output.get("output_format") or "mp4").lower()
         downloading = output_path is not None
         data = {
@@ -396,7 +433,10 @@ class HappyWanDashscopeVideo(BaseTool):
             ),
             "format": output_format,
             "usage": usage,
-            "cost_status": cost_status,
+            "cost_status": cost.status,
+            "cost_usd": cost.cost_usd,
+            "cost_cny": cost.cost_cny,
+            "pricing": _plain(cost.pricing),
         }
         artifacts: list[str] = []
         if output_path is not None:
@@ -425,7 +465,7 @@ class HappyWanDashscopeVideo(BaseTool):
             success=True,
             data=data,
             artifacts=artifacts,
-            cost_usd=cost_usd,
+            cost_usd=cost.cost_usd,
             duration_seconds=round(time.time() - started, 2),
             model=model or None,
         )
@@ -514,6 +554,18 @@ class HappyWanDashscopeVideo(BaseTool):
         return path
 
     @staticmethod
+    def _query_model(inputs: dict[str, Any]) -> str | None:
+        """The model a query caller named explicitly - never a default.
+
+        A task query response may omit the model, and a recovered task has no
+        local request to read it from; pricing it then needs the caller to
+        repeat ``model`` or ``model_variant``.
+        """
+        if inputs.get("model") is None and inputs.get("model_variant") is None:
+            return None
+        return resolve_model(inputs)
+
+    @staticmethod
     def _describe(built: BuiltRequest) -> dict[str, Any]:
         """Request summary for dry runs - never the inline media itself."""
         urls = [item["url"] for item in built.payload["input"].get("media", [])]
@@ -528,18 +580,19 @@ class HappyWanDashscopeVideo(BaseTool):
 
     @staticmethod
     def _quote(inputs: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return {
-                "estimated_cost_usd": pricing.estimate_cost_usd(inputs),
-                "cost_status": "caller_rate_upper_bound",
-                "quote_reason": None,
-            }
-        except PriceQuoteRequired as exc:
-            return {
-                "estimated_cost_usd": None,
-                "cost_status": "quote_required",
-                "quote_reason": str(exc),
-            }
+        quote = pricing.quote(inputs)
+        return {
+            "estimated_cost_usd": quote.cost_usd,
+            "estimated_cost_cny": quote.cost_cny,
+            "cost_status": quote.status,
+            "quote_reason": quote.reason,
+            "pricing": _plain(quote.pricing),
+            "cost_estimate_note": _ESTIMATE_NOTE,
+        }
+
+
+def _plain(pricing_detail: object) -> dict[str, Any] | None:
+    return dict(pricing_detail) if isinstance(pricing_detail, dict) else None
 
 
 def _result_url(url: object, *, keep: bool) -> str | None:

@@ -452,10 +452,21 @@ A create is never retried automatically. If polling times out or the download fa
 
 #### Pricing
 
-Alibaba's HappyWan API reference publishes **no unit price**, so OpenMontage builds none in and never guesses one. What the reference does establish: billing follows `usage.duration` — output seconds **plus** input reference-video seconds — and audio on/off costs the same.
+Alibaba's [Model Studio pricing page](https://help.aliyun.com/zh/model-studio/model-pricing) (verified 2026-12-15) lists HappyWan in the **Beijing region** in CNY per second, tiered by **output** resolution, with separate rates for input (reference) video seconds and output video seconds:
 
-- Without a rate: `estimate_cost` raises `PriceQuoteRequired`, `dry_run` reports `cost_status: "quote_required"`, and results carry `cost_usd: null` with `cost_status: "unquoted"`.
-- With `price_per_second_usd` (your own rate from the Model Studio console for that model, region and resolution): the pre-submit estimate is an upper bound (smart duration counts as 45 s of output, and reference videos without `reference_video_durations` count as 45 s of input), and the final cost is `rate × usage.duration` as reported by the API.
+| Model | Input video 480P / 720P / 1080P | Output video 480P / 720P / 1080P |
+|-------|---------------------------------|----------------------------------|
+| `happywan` | ¥0.30 / ¥0.60 / ¥1.20 per sec | ¥0.30 / ¥0.60 / ¥1.20 per sec |
+| `happywan-prime` | ¥0.27 / ¥0.54 / ¥1.08 per sec | ¥0.45 / ¥0.90 / ¥1.80 per sec |
+
+A request without video input is billed for output seconds only. Audio on/off costs the same.
+
+- **Automatic pricing** applies when `DASHSCOPE_REGION=cn-beijing` and the model is `happywan` or `happywan-prime`. `dry_run` reports `estimated_cost_cny`, `estimated_cost_usd`, a `pricing` breakdown and `cost_status: "official_cny_rate_upper_bound"`. The estimate is an upper bound: smart duration counts as 45 s of output, and reference videos without `reference_video_durations` count as 45 s of input.
+- **Actual cost** comes from the task's own `usage`: `usage.SR` selects the tier, `usage.input_video_duration` is priced at the input rate and `usage.output_video_duration` at the output rate. Results carry `cost_cny`, `cost_usd`, the `pricing` breakdown and `cost_status: "official_cny_rate_x_usage_seconds"`. If `usage.SR` or the seconds split is missing, nothing is guessed: cost is `null` with `cost_status: "official_cny_rate_but_usage_missing"`.
+- **USD conversion** uses `DASHSCOPE_CNY_PER_USD` (default `7.2`), a planning rate, not a billing rate — the bill is in CNY. An invalid value fails before any request is sent.
+- **Query recovery**: `task_action: "query"` prices a recovered task the same way from its usage. If the query response carries no model, repeat `model` or `model_variant` in the query; without it the cost stays `unquoted` rather than assuming a model.
+- **Other regions and `happywan-prime-us`** have no built-in rate: `estimate_cost` raises `PriceQuoteRequired`, `dry_run` reports `cost_status: "quote_required"`, and results carry `cost_usd: null` with `cost_status: "unquoted"`.
+- **Override** with `price_per_second_usd` (your own USD rate) in any region: it takes precedence over the table, and the final cost is `rate × usage.duration` (input plus output seconds) as reported by the API.
 
 Official reference (verified 2026-12-15): [HappyWan video generation API](https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference).
 
@@ -520,7 +531,8 @@ No subscription — pure pay-as-you-go, no minimum spend.
 | MiniMax H3 (`hailuo-03`) | endpoint-dependent | 4–15 seconds |
 | HappyWan (`happywan_fal_video`) | $0.05 / $0.10 / $0.20 per sec at 480p / 720p / 1080p, plus reference video seconds in `reference_to_video` at the same rate | 5–20 seconds |
 | HappyWan Prime | $0.068 / $0.14 / $0.28 per sec at 480p / 720p / 1080p, plus reference video at $0.0408 / $0.084 / $0.168 per sec | 3.5–15 seconds |
-| HappyWan official (`happywan_dashscope_video`) | Not published in Alibaba's API reference — unquoted unless you pass your console rate as `price_per_second_usd` | — |
+| HappyWan official (`happywan_dashscope_video`, cn-beijing) | ¥0.30 / ¥0.60 / ¥1.20 per output sec at 480P / 720P / 1080P, input video seconds at the same rate (≈ $0.042 / $0.083 / $0.167 at `DASHSCOPE_CNY_PER_USD=7.2`) | 6–24 seconds |
+| HappyWan Prime official (`happywan_dashscope_video`, cn-beijing) | ¥0.45 / ¥0.90 / ¥1.80 per output sec, input video at ¥0.27 / ¥0.54 / ¥1.08 per sec (≈ $0.0625 / $0.125 / $0.25 output) | 4–16 seconds |
 | Veo 3 | $0.40/sec | 2.5 seconds |
 | WAN 2.5 | $0.05/sec | 20 seconds |
 
@@ -1741,7 +1753,7 @@ These tools require only FFmpeg or Python packages — no GPU, no API key.
 | **Meshy** | `MESHY_API_KEY` | `meshy_3d` | Prepaid credits (5–30 per asset) |
 | **Kling Official** | `KLING_API_KEY` | `kling_official_video`, `kling_official_image`, `kling_tts`, `kling_avatar`, `kling_lip_sync` | Pay-as-you-go |
 | **Volcengine Ark** | `ARK_API_KEY` | `seedance_ark` | Pay-as-you-go |
-| **Alibaba Model Studio (HappyWan)** | `DASHSCOPE_API_KEY` + `DASHSCOPE_WORKSPACE_ID` + `DASHSCOPE_REGION` | `happywan_dashscope_video` | Pay-as-you-go (rate not published in the API reference) |
+| **Alibaba Model Studio (HappyWan)** | `DASHSCOPE_API_KEY` + `DASHSCOPE_WORKSPACE_ID` + `DASHSCOPE_REGION` | `happywan_dashscope_video` | Pay-as-you-go (CNY per second; cn-beijing tariff built in, other regions need `price_per_second_usd`) |
 | **MiniMax direct** | `MINIMAX_API_KEY` | `minimax_image`, `minimax_video` | Pay-as-you-go |
 | **Pika** | `PIKA_API_KEY` | `pika_video` | Prepaid, per output second ($0.01–0.08/s) |
 | **OpenAI** | `OPENAI_API_KEY` | `openai_tts`, `openai_image` | Paid only |

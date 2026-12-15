@@ -134,6 +134,14 @@ def resolve_operation(inputs: Mapping[str, Any]) -> str:
     return operation
 
 
+def resolve_resolution(inputs: Mapping[str, Any]) -> str:
+    """The output resolution tier (480P / 720P / 1080P) a request asks for."""
+    resolution = str(inputs.get("resolution") or DEFAULT_RESOLUTION).upper()
+    if resolution not in RESOLUTIONS:
+        raise ValueError("resolution must be 480p, 720p or 1080p")
+    return resolution
+
+
 def parse_duration(value: Any, *, default: int) -> int:
     """Whole seconds in [2, 45], or -1 / 'auto' for smart duration."""
     if value is None:
@@ -356,9 +364,7 @@ def _bool(inputs: Mapping[str, Any], key: str, default: bool) -> bool:
 
 
 def _parameters(inputs: Mapping[str, Any], operation: str) -> dict[str, Any]:
-    resolution = str(inputs.get("resolution") or DEFAULT_RESOLUTION).upper()
-    if resolution not in RESOLUTIONS:
-        raise ValueError("resolution must be 480p, 720p or 1080p")
+    resolution = resolve_resolution(inputs)
 
     adaptive_only = operation in {"video_edit", "video_extend"}
     ratio = inputs.get("aspect_ratio") or DEFAULT_RATIO

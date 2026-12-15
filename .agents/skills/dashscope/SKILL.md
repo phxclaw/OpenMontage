@@ -149,7 +149,7 @@ result = DashscopeAsr().execute({
 - `duration`: 2–45 whole seconds, or `-1` / `"auto"`; default `5`
 - `resolution`: `480p` / `720p` (default) / `1080p`; `aspect_ratio`: default `adaptive`
 - `audio`: default `true` (same price on or off); `watermark`: default `false`; `return_last_frame`; `output_format`: `mp4` / `mov`
-- `price_per_second_usd`: your own console rate — the only way to get a cost figure
+- `price_per_second_usd`: optional USD override. Without it the published cn-beijing CNY tariff applies automatically for `happywan` / `happywan-prime` (USD via `DASHSCOPE_CNY_PER_USD`, default 7.2); other regions and `prime-us` are unquoted
 - `task_action`: `generate` (default) / `create` / `query` with `task_id`
 
 ### Image (`dashscope_image`)
@@ -190,7 +190,8 @@ result = DashscopeAsr().execute({
 - **HappyWan local video rejected:** The API takes video only as a public or `oss://` URL. Images and wav/mp3 audio can be local.
 - **HappyWan "mutually exclusive":** First/last frames cannot be mixed with `reference_*` media in one request.
 - **HappyWan timeout or failed download:** The task may still finish and bill. Use `task_action: "query"` with the returned `task_id` (valid 24 h) and an `output_path`.
-- **HappyWan cost is `unquoted`:** Alibaba's API reference publishes no price. Pass `price_per_second_usd` from your Model Studio console.
+- **HappyWan cost is `unquoted`:** The built-in tariff covers only `cn-beijing` and `happywan` / `happywan-prime`. Elsewhere pass `price_per_second_usd` from your Model Studio console. On `task_action: "query"`, repeat `model_variant` if the response carries no model.
+- **HappyWan cost is `official_cny_rate_but_usage_missing`:** The task's `usage` lacked `SR` or the input/output seconds split, so no charge is guessed. Check the Model Studio bill.
 
 ## Safety
 

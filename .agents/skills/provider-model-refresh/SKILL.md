@@ -96,8 +96,11 @@ workspace domain. Pin it with `preferred_tool` and choose `model_variant`
 `happywan-prime` still selects the fal adapter. Frames use
 `reference_image_url`/`_path` and `end_image_url`/`_path`, local images and
 audio are inlined, and reference video must be a public or `oss://` URL. It
-adds `video_edit` and `video_extend`. Alibaba's reference publishes no price:
-cost stays unquoted unless you pass `price_per_second_usd`. Read the
+adds `video_edit` and `video_extend`. The cn-beijing CNY-per-second tariff for
+`happywan` and `happywan-prime` is built in (input and output video seconds
+priced separately by output resolution, USD via `DASHSCOPE_CNY_PER_USD`);
+other regions and `prime-us` stay unquoted unless you pass
+`price_per_second_usd`. Read the
 `dashscope` skill before calling it.
 
 Kling O3 on fal exposes five video modes on each of `kling-o3-standard`,

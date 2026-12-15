@@ -177,9 +177,11 @@ INPUT_SCHEMA: dict[str, Any] = {
             "type": "number",
             "exclusiveMinimum": 0,
             "description": (
-                "Your own USD rate per billed video second, read from the "
-                "Model Studio console for this model, region and resolution. "
-                "No rate is built in: without it cost is reported as unquoted."
+                "Optional override: your own USD rate per billed video "
+                "second (rate x usage.duration). Without it the published "
+                "cn-beijing CNY tariff for happywan / happywan-prime is "
+                "applied automatically; any other region or model is "
+                "reported as unquoted."
             ),
         },
         "poll_interval_seconds": {

@@ -1,6 +1,6 @@
 """Execution tests for the official HappyWan adapter: submit, poll, download.
 
-Also covers secret hygiene, evidence-only cost reporting and documentation
+Also covers secret hygiene, caller-rate cost reporting and documentation
 sync. Every HTTP call is mocked: no paid task, real credential or network.
 """
 
@@ -57,8 +57,10 @@ class TestExecute:
         assert result.data["task_id"] == TASK_ID
         assert result.data["status"] == "PENDING"
         assert result.data["recovery_action"] == "query"
-        assert result.cost_usd is None
-        assert result.data["cost_status"] == "unquoted"
+        # Prime, 720P default, 5 s default: 0.9 CNY/s output, upper bound.
+        assert result.data["estimated_cost_cny"] == pytest.approx(4.5)
+        assert result.cost_usd == pytest.approx(0.625)
+        assert result.data["cost_status"] == "official_cny_rate_upper_bound"
 
     def test_oss_reference_adds_resolve_header(self, monkeypatch, configured):
         http = _Http(monkeypatch)
@@ -110,9 +112,10 @@ class TestExecute:
         assert result.data["usage"]["duration"] == 5.0
         assert result.data["model"] == "happywan-prime"
         assert result.model == "happywan-prime"
-        # No published price in the verified reference: never fabricate one.
-        assert result.cost_usd is None
-        assert result.data["cost_status"] == "unquoted"
+        # Published cn-beijing tariff x reported usage: 5 s x 0.9 CNY at 720P.
+        assert result.data["cost_cny"] == pytest.approx(4.5)
+        assert result.cost_usd == pytest.approx(0.625)
+        assert result.data["cost_status"] == "official_cny_rate_x_usage_seconds"
 
     def test_caller_rate_is_applied_to_reported_usage(
         self, monkeypatch, configured, tmp_path
@@ -135,6 +138,7 @@ class TestExecute:
         assert result.success, result.error
         assert result.cost_usd == pytest.approx(1.25)
         assert result.data["cost_status"] == "caller_rate_x_usage_duration"
+        assert result.data["cost_cny"] is None
 
     def test_last_frame_is_downloaded_when_returned(
         self, monkeypatch, configured, tmp_path
@@ -618,12 +622,14 @@ class TestSecretHygiene:
 
 
 # ---------------------------------------------------------------------------
-# Cost: evidence only, never a guessed tariff
+# Cost: caller-rate override and quote-required paths. The published tariff
+# is covered in test_happywan_dashscope_pricing.py.
 # ---------------------------------------------------------------------------
 
 
 class TestCost:
-    def test_estimate_requires_a_quote(self):
+    def test_estimate_requires_a_quote_without_a_region(self, monkeypatch):
+        monkeypatch.delenv("DASHSCOPE_REGION", raising=False)
         with pytest.raises(PriceQuoteRequired):
             HappyWanDashscopeVideo().estimate_cost({"prompt": "x"})
 
@@ -657,14 +663,16 @@ class TestCost:
 
     def test_dry_run_reports_quote_required_without_http(self, configured, no_http):
         plan = HappyWanDashscopeVideo().dry_run(
-            {"prompt": "x", "model_variant": "prime", "duration": 8}
+            {"prompt": "x", "model_variant": "prime-us", "duration": 8}
         )
         assert plan["valid"] is True
         assert plan["would_execute"] is False
         assert plan["paid_submission"] is False
         assert plan["estimated_cost_usd"] is None
+        assert plan["estimated_cost_cny"] is None
         assert plan["cost_status"] == "quote_required"
-        assert plan["model"] == "happywan-prime"
+        assert "price_per_second_usd" in plan["quote_reason"]
+        assert plan["model"] == "happywan-prime-us"
         assert plan["parameters"]["duration"] == 8
         assert plan["api_contract"]["create"].startswith(
             "POST https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/"
@@ -693,6 +701,18 @@ class TestDocumentation:
         text = (self.ROOT / ".env.example").read_text(encoding="utf-8")
         for name in ("DASHSCOPE_WORKSPACE_ID", "DASHSCOPE_REGION"):
             assert f"\n{name}=\n" in text
+        assert "\n# DASHSCOPE_CNY_PER_USD=7.2\n" in text
+
+    def test_docs_describe_the_built_in_tariff_not_the_old_unquoted_state(self):
+        for relative in (
+            "docs/PROVIDERS.md",
+            ".agents/skills/dashscope/SKILL.md",
+            ".agents/skills/provider-model-refresh/SKILL.md",
+        ):
+            text = (self.ROOT / relative).read_text(encoding="utf-8")
+            assert "DASHSCOPE_CNY_PER_USD" in text, relative
+            assert "publishes no" not in text, relative
+            assert "Not published in Alibaba" not in text, relative
 
     def test_provider_docs_and_skill_reference_the_tool(self):
         for relative in (
