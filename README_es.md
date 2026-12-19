@@ -499,7 +499,7 @@ Cada herramienta declara de qué skills de la Capa 3 depende. El agente lee la C
 | **Kling (fal.ai)** | API en la nube | Alta calidad, rápido a través de la pasarela de fal.ai |
 | **Kling Official** | API en la nube | API directa oficial con proveedor `kling_official` aparte |
 | **Atlas Cloud** | API en la nube | Pasarela unificada para Seedance, MiniMax, Hunyuan y otros modelos multimodales |
-| **Seedance 2.0 (Volcengine Ark)** | API en la nube | API directa oficial con proveedor `seedance_ark` aparte |
+| **Seedance 2.6 / 2.6 Flash / 2.5 / 2.0 (Volcengine Ark)** | API en la nube | API directa oficial con proveedor `seedance_ark` aparte |
 | **Seedance 2.5 / 2.0** | API en la nube | Flujos de vídeo por texto, imagen y referencia a través de las pasarelas compatibles |
 | **Gemini Omni Flash** | API en la nube | Generación y edición de vídeo multimodal conversacional |
 | **Runway Gen-4** | API en la nube | Calidad cinematográfica, Gen-3 Alpha Turbo / Gen-4 Turbo / Gen-4 Aleph |

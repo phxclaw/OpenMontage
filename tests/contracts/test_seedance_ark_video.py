@@ -1,4 +1,4 @@
-"""Contract tests for direct Volcengine Ark Seedance 2.0 video generation.
+"""Contract tests for direct Volcengine Ark Seedance video generation.
 
 All HTTP calls are mocked.  This suite must never create a paid task.
 """
@@ -12,6 +12,7 @@ import pytest
 
 from tools.base_tool import BaseTool, ToolRuntime, ToolStatus
 from tools.video.seedance_ark import SeedanceArkVideo
+from tools.video.video_selector import VideoSelector
 
 
 class _FakeResponse:
@@ -55,6 +56,8 @@ class TestContract:
 
     def test_official_model_ids(self):
         assert SeedanceArkVideo.MODEL_IDS == {
+            "2.6": "doubao-seedance-2-6-261215",
+            "2.6-flash": "doubao-seedance-2-6-flash-261215",
             "2.5": "doubao-seedance-2-5-260628",
             "standard": "doubao-seedance-2-0-260128",
             "fast": "doubao-seedance-2-0-fast-260128",
@@ -908,3 +911,145 @@ class TestSeedance25Pricing:
         })
         assert result.success is True
         assert result.data["task_id"] == "task-25-priced"
+
+
+class TestSeedance26:
+    @pytest.fixture(autouse=True)
+    def offline(self, monkeypatch):
+        monkeypatch.delenv("ARK_SEEDANCE_MODEL", raising=False)
+        monkeypatch.setenv("ARK_API_KEY", "fake-ark-key")
+        monkeypatch.setenv("ARK_CNY_PER_USD", "7.2")
+        monkeypatch.setattr(
+            "requests.post", lambda *a, **kw: pytest.fail("unexpected POST")
+        )
+        monkeypatch.setattr(
+            "requests.get", lambda *a, **kw: pytest.fail("unexpected GET")
+        )
+
+    @pytest.mark.parametrize("variant", ["2.6", "2.6-flash"])
+    def test_discovery_create_and_overrides(self, monkeypatch, variant):
+        tool = SeedanceArkVideo()
+        model = tool.MODEL_IDS[variant]
+        assert VideoSelector()._filter_candidates({"model": model}, [tool]) == [tool]
+        info = tool.get_info()
+        schema = info["input_schema"]["properties"]["model_variant"]
+        assert schema["default"] == "standard"
+        assert variant in schema["enum"]
+        assert info["model_catalog"][model]["model_variant"] == variant
+        assert (
+            tool._build_payload({"prompt": "x"})["model"] == tool.MODEL_IDS["standard"]
+        )
+        params = {"prompt": "x", "model_variant": variant, "duration": 30}
+        assert (
+            tool.dry_run({**params, "duration": "auto"})["estimated_tokens"] == 648000
+        )
+        assert tool.dry_run({**params, "duration": 4})["valid"]
+
+        def post(url, *, json, **kwargs):
+            assert json["model"] == model
+            assert json["duration"] == 30
+            assert json["resolution"] == "720p"
+            return _FakeResponse({"id": "task-26"})
+
+        monkeypatch.setattr("requests.post", post)
+        result = tool.execute({**params, "task_action": "create"})
+        assert result.success and result.cost_usd == tool.estimate_cost(params)
+        monkeypatch.setenv("ARK_SEEDANCE_MODEL", model)
+        assert tool.dry_run({"prompt": "x", "duration": 30})["model"] == model
+        explicit = {"prompt": "x", "model": tool.MODEL_IDS["fast"]}
+        assert tool.dry_run(explicit)["model"] == tool.MODEL_IDS["fast"]
+
+    @pytest.mark.parametrize(
+        "variant,resolution,duration",
+        [
+            ("2.6", "480p", 5),
+            ("2.6-flash", "480p", 5),
+            ("2.6-flash", "4K", 5),
+            ("2.6", "720p", 31),
+            ("2.6-flash", "1080p", 3),
+            ("standard", "720p", 16),
+        ],
+    )
+    def test_invalid_before_post(self, variant, resolution, duration):
+        tool = SeedanceArkVideo()
+        inputs = {
+            "prompt": "x",
+            "model": tool.MODEL_IDS[variant],
+            "resolution": resolution,
+            "duration": duration,
+        }
+        assert not tool.dry_run(inputs)["valid"]
+        assert not tool.execute(inputs).success
+        with pytest.raises(ValueError):
+            tool.estimate_cost(inputs)
+
+    @pytest.mark.parametrize(
+        "variant,resolution,without_video,with_video,tps",
+        [
+            ("2.6", "720p", 70, 42, 21600),
+            ("2.6", "1080p", 77, 46, 48600),
+            ("2.6", "4K", 31, 19, 194400),
+            ("2.6-flash", "720p", 28, 17, 21600),
+            ("2.6-flash", "1080p", 25, 15, 48600),
+        ],
+    )
+    def test_estimates_and_query(
+        self, monkeypatch, variant, resolution, without_video, with_video, tps
+    ):
+        tool = SeedanceArkVideo()
+        task = {
+            "model": tool.MODEL_IDS[variant],
+            "resolution": resolution,
+            "usage": {"completion_tokens": 1000000},
+        }
+        monkeypatch.setattr("requests.get", lambda *a, **kw: _FakeResponse(task))
+        query = {"task_action": "query", "task_id": "task-26"}
+        assert tool.execute(query).cost_usd is None
+        params = {"prompt": "x", "model_variant": variant, "resolution": resolution}
+        assert tool.dry_run(params)["estimated_cost_cny"] == round(
+            5 * tps * without_video / 1e6, 4
+        )
+        params.update(
+            operation="reference_to_video",
+            reference_video_url="https://example.com/v.mp4",
+        )
+        assert tool.dry_run(params)["estimated_tokens"] == 35 * tps
+        params["reference_video_durations"] = [2]
+        assert tool.dry_run(params)["estimated_cost_cny"] == round(
+            9 * tps * with_video / 1e6, 4
+        )
+        params["reference_video_durations"] = [30]
+        assert tool.dry_run(params)["estimated_tokens"] == 35 * tps
+        for includes_video, rate in [(True, with_video), (False, without_video)]:
+            result = tool.execute({**query, "input_includes_video": includes_video})
+            assert result.success and result.cost_usd == round(rate / 7.2, 4)
+        params.update(
+            duration=10,
+            minimum_billable_tokens=8000000,
+            custom_price_cny_per_million_tokens=10,
+        )
+        assert tool.estimate_cost_cny(params) == 80
+        assert tool._cost_from_task_cny(task, params) == 10
+        assert not tool.dry_run({**params, "minimum_billable_tokens": -1})["valid"]
+        assert not tool.dry_run({**params, "reference_video_durations": [31]})["valid"]
+
+    def test_standard_references(self):
+        tool = SeedanceArkVideo()
+        params = {
+            "model_variant": "2.6",
+            "operation": "reference_to_video",
+            "reference_audio_url": "https://example.com/a.mp3",
+            "reference_audio_durations": [30],
+        }
+        assert tool._build_payload(params)["content"][0]["role"] == "reference_audio"
+        params.update(reference_image_urls=["https://example.com/i.png"] * 30)
+        assert tool.dry_run(params)["valid"]
+        params["reference_image_urls"].append("https://example.com/extra.png")
+        assert not tool.dry_run(params)["valid"]
+        frame = {
+            "model_variant": "2.6",
+            "operation": "image_to_video",
+            "reference_image_url": "https://example.com/i.png",
+        }
+        assert tool._build_payload(frame)["ratio"] == "adaptive"
+        assert not tool.dry_run({**frame, "aspect_ratio": "16:9"})["valid"]

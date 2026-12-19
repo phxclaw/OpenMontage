@@ -499,7 +499,7 @@ Cada ferramenta declara de quais skills da Camada 3 ela depende. O agente lê a 
 | **Kling (fal.ai)** | API em nuvem | Alta qualidade, rápido via gateway da fal.ai |
 | **Kling Official** | API em nuvem | API direta oficial com provedor `kling_official` separado |
 | **Atlas Cloud** | API em nuvem | Gateway unificado para Seedance, MiniMax, Hunyuan e outros modelos multimodais |
-| **Seedance 2.0 (Volcengine Ark)** | API em nuvem | API direta oficial com provedor `seedance_ark` separado |
+| **Seedance 2.6 / 2.6 Flash / 2.5 / 2.0 (Volcengine Ark)** | API em nuvem | API direta oficial com provedor `seedance_ark` separado |
 | **Seedance 2.5 / 2.0** | API em nuvem | Fluxos de vídeo por texto, imagem e referência através dos gateways suportados |
 | **Gemini Omni Flash** | API em nuvem | Geração e edição de vídeo multimodal conversacional |
 | **Runway Gen-4** | API em nuvem | Qualidade cinematográfica, Gen-3 Alpha Turbo / Gen-4 Turbo / Gen-4 Aleph |
