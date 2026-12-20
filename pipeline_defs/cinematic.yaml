@@ -178,6 +178,7 @@ stages:
       - fal_3d
       - meshy_3d
       - seed3d_ark
+      - hi3d_3d
       - blender_world
       - pixabay_music
       - freesound_music
@@ -193,6 +194,7 @@ stages:
       - fal_3d
       - meshy_3d
       - seed3d_ark
+      - hi3d_3d
       - blender_world
       - pixabay_music
       - freesound_music
