@@ -18,6 +18,7 @@ this skill owns how unique and repeated meshes enter the world with provenance.
 | Object matching a concept image | `fal_3d` | Hunyuan 3D v3.1 Rapid image-to-3D | Better silhouette/style conditioning from one image |
 | Several objects extracted from one regional composition | `fal_3d` | SAM 3D Objects | Individual and combined GLBs plus placement metadata |
 | Unique object from words, one concept image, or two to four views of it | `meshy_3d` | Meshy `latest` (7.1), `meshy-6`, `meshy-6-lite` | One key covers all three inputs; quad topology and a face-count target; a low-cost draft tier |
+| Unique object from one concept image, as a dense mesh or in OBJ/USD/USDZ | `seed3d_ark` | Ark `doubao-seed3d-2-0-260328` | 100k / 500k / 1M face tiers; GLB (default), OBJ, USD, USDZ; textured PBR; flat price per generated file |
 | Terrain, composition, lighting, camera, final frames | `blender_world` | Blender 4.5 LTS / Eevee Next | Scene-level control; generated-asset APIs are not world renderers |
 
 Never ask a text-to-3D model to generate a whole cinematic world in one mesh.
@@ -39,6 +40,10 @@ a batch. As of 2026-08-13:
   untextured and 30 ($0.60) textured; `meshy-6-lite` costs 5 ($0.10) and 15
   ($0.30). The texture model and PBR maps do not change the price.
 
+- Ark Seed3D 2.0 (checked 2026-12-20): CNY 2.40 per successfully generated
+  file, whatever the face tier or format (about $0.33 at 7.2 CNY/USD). Failed
+  tasks are not billed.
+
 Pricing changes. Confirm the provider page before quoting or running a batch.
 
 ### Meshy specifics
@@ -58,6 +63,33 @@ Pricing changes. Confirm the provider page before quoting or running a batch.
 - When a run fails or times out, the error lists the Meshy task ids already
   created. Report them to the user and do not call the tool again for the same
   asset until they have checked the Meshy dashboard.
+
+### Ark Seed3D specifics
+
+- Image-to-3D only: exactly one `image_path` or `image_url`. There is no prompt;
+  Ark reads only the face tier and the file format. Give it a clean,
+  single-object image: 300-6000 px per side, width/height between 0.4 and 2.5,
+  under 30 MB, in jpeg, png, webp, bmp, tiff, or gif.
+- `subdivision_level` picks the face count: `low` 100,000, `medium` 500,000
+  (default), `high` 1,000,000. Use `low` for background props and real-time
+  Three.js scenes; `high` only for close-up hero assets rendered in Blender.
+- `file_format` is `glb` (default), `obj`, `usd`, or `usdz`. GLB and USDZ land
+  at `output_path`. An OBJ or USD result that comes with material and texture
+  files is kept together under `<output name>_files/`; use `data.output` as the
+  model path.
+- Run `dry_run: true` first. It validates the image and the options, shows the
+  request and the price, and sends nothing.
+- The price is per generated file, not per face tier, so there is no cheaper
+  draft tier: review the input image carefully instead of sampling.
+- Never submit twice for one asset. A run that times out or fails after the
+  task was created reports the `task_id` and leaves a
+  `<output name>.seed3d-job.json` record; collect the result with
+  `task_action: "query"` and the same `output_path`. The tool refuses a second
+  submission for that output unless `allow_resubmit: true` is passed, which
+  needs the user's approval because it is a second charge.
+- Ark deletes the generated file 24 hours after the task finishes. Collect it
+  the same day; a result that was not downloaded in time must be paid for again.
+- There is no seed. Keep the model and its provenance file.
 
 ## Asset prompt contract
 
