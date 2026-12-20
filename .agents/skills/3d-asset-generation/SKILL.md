@@ -1,6 +1,6 @@
 ---
 name: 3d-asset-generation
-description: Generate, reconstruct, inspect, and route production 3D assets for OpenMontage worlds using Atlas Cloud, fal.ai, Meshy, licensed catalogs, and Blender.
+description: Generate, reconstruct, inspect, and route production 3D assets for OpenMontage worlds using Atlas Cloud, fal.ai, Meshy, Ark Seed3D, Hi3D, licensed catalogs, and Blender.
 ---
 
 # 3D Asset Generation
@@ -18,6 +18,8 @@ this skill owns how unique and repeated meshes enter the world with provenance.
 | Object matching a concept image | `fal_3d` | Hunyuan 3D v3.1 Rapid image-to-3D | Better silhouette/style conditioning from one image |
 | Several objects extracted from one regional composition | `fal_3d` | SAM 3D Objects | Individual and combined GLBs plus placement metadata |
 | Unique object from words, one concept image, or two to four views of it | `meshy_3d` | Meshy `latest` (7.1), `meshy-6`, `meshy-6-lite` | One key covers all three inputs; quad topology and a face-count target; a low-cost draft tier |
+| Unique object from one concept image, as a dense mesh or in OBJ/USD/USDZ | `seed3d_ark` | Ark `doubao-seed3d-2-0-260328` | 100k / 500k / 1M face tiers; GLB (default), OBJ, USD, USDZ; textured PBR; flat price per generated file |
+| Unique object from one concept image or two to four views, as very dense geometry, geometry only, or a print/DCC format | `hi3d_3d` | Hi3D `hi3dv3.0` (default), `hitem3dv2.1`/`v2.0`/`v1.5`, `scene-portrait*` | Up to 5M faces at 2048 resolution; GLB (default), OBJ, STL, FBX, USDZ, 3MF; optional texture and PBR; a 15-credit `2048flash` draft tier |
 | Terrain, composition, lighting, camera, final frames | `blender_world` | Blender 4.5 LTS / Eevee Next | Scene-level control; generated-asset APIs are not world renderers |
 
 Never ask a text-to-3D model to generate a whole cinematic world in one mesh.
@@ -39,6 +41,16 @@ a batch. As of 2026-08-13:
   untextured and 30 ($0.60) textured; `meshy-6-lite` costs 5 ($0.10) and 15
   ($0.30). The texture model and PBR maps do not change the price.
 
+- Ark Seed3D 2.0 (checked 2026-12-20): CNY 2.40 per successfully generated
+  file, whatever the face tier or format (about $0.33 at 7.2 CNY/USD). Failed
+  tasks are not billed.
+
+- Hi3D (checked 2026-12-20): credits at CNY 0.14 each on the China site,
+  deducted at submission and refunded if the task fails. `hi3dv3.0` with
+  texture and PBR costs 15 (`2048flash`, CNY 2.10), 45 (`2048quality`,
+  CNY 6.30), or 145 (`2048master`, CNY 20.30); geometry only costs 5, 30, or
+  130. `dry_run` prices every other model and option.
+
 Pricing changes. Confirm the provider page before quoting or running a batch.
 
 ### Meshy specifics
@@ -58,6 +70,64 @@ Pricing changes. Confirm the provider page before quoting or running a batch.
 - When a run fails or times out, the error lists the Meshy task ids already
   created. Report them to the user and do not call the tool again for the same
   asset until they have checked the Meshy dashboard.
+
+### Ark Seed3D specifics
+
+- Image-to-3D only: exactly one `image_path` or `image_url`. There is no prompt;
+  Ark reads only the face tier and the file format. Give it a clean,
+  single-object image: 300-6000 px per side, width/height between 0.4 and 2.5,
+  under 30 MB, in jpeg, png, webp, bmp, tiff, or gif.
+- `subdivision_level` picks the face count: `low` 100,000, `medium` 500,000
+  (default), `high` 1,000,000. Use `low` for background props and real-time
+  Three.js scenes; `high` only for close-up hero assets rendered in Blender.
+- `file_format` is `glb` (default), `obj`, `usd`, or `usdz`. GLB and USDZ land
+  at `output_path`. An OBJ or USD result that comes with material and texture
+  files is kept together under `<output name>_files/`; use `data.output` as the
+  model path.
+- Run `dry_run: true` first. It validates the image and the options, shows the
+  request and the price, and sends nothing.
+- The price is per generated file, not per face tier, so there is no cheaper
+  draft tier: review the input image carefully instead of sampling.
+- Never submit twice for one asset. A run that times out or fails after the
+  task was created reports the `task_id` and leaves a
+  `<output name>.seed3d-job.json` record; collect the result with
+  `task_action: "query"` and the same `output_path`. The tool refuses a second
+  submission for that output unless `allow_resubmit: true` is passed, which
+  needs the user's approval because it is a second charge.
+- Ark deletes the generated file 24 hours after the task finishes. Collect it
+  the same day; a result that was not downloaded in time must be paid for again.
+- There is no seed. Keep the model and its provenance file.
+
+### Hi3D specifics
+
+- Image-to-3D only, from local files: one `image_path`, or `view_image_paths`
+  with two to four of `front`, `back`, `left`, `right` (`front` is required).
+  png, jpeg, or webp, up to 20 MB each. There is no prompt, image URL, or seed.
+  Background removal is on by default; pass `remove_background: false` for an
+  image that is already cut out.
+- `model` defaults to `hi3dv3.0`. Its `resolution` is `2048quality` (default),
+  `2048master`, or `2048flash`; every other model needs `resolution` set from
+  its own list. `2048flash` takes one image only.
+- Sample with `resolution: "2048flash"` (15 credits) before a `2048quality` or
+  `2048master` run, and use `generation_mode: "geometry"` when Blender will
+  supply the materials.
+- `face_count` is 100,000–5,000,000. Keep real-time Three.js assets near the
+  low end; Hi3D's own recommendations (1M–5M) suit Blender close-ups and
+  printing.
+- `file_format` is `glb` (default), `obj`, `stl`, `fbx`, `usdz`, or `3mf`. A
+  GLB is verified as binary glTF 2.0 before it is accepted. An OBJ, FBX, or STL
+  result delivered as a zip is stored unopened and flagged `data.bundled`.
+- Run `dry_run: true` first. It validates the images and options, shows the
+  form fields and the credits, and sends nothing.
+- Never submit twice for one asset. Credits leave the account at submission. A
+  run that times out reports the `task_id` and leaves a
+  `<output name>.hi3d-job.json` record; collect the result with
+  `task_action: "query"` and the same `output_path`. The tool refuses a second
+  submission for that output unless `allow_resubmit: true` is passed, which
+  needs the user's approval because it is a second charge.
+- A submitted task cannot be cancelled.
+- Download links expire after one hour. A `query` with the same `output_path`
+  downloads through a fresh link at no charge; the link itself is never returned.
 
 ## Asset prompt contract
 

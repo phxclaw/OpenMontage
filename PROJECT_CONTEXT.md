@@ -77,6 +77,8 @@ Each tool's `agent_skills[]` field bridges Layer 1 → Layer 3. See `skills/INDE
 | `tools/graphics/atlas_3d.py` | Atlas Cloud Tripo H3.1 text-to-3D for unique textured/PBR GLB assets |
 | `tools/graphics/fal_3d.py` | fal.ai Hunyuan 3D and SAM 3D routes for image-conditioned and multi-object GLB generation |
 | `tools/graphics/meshy_3d.py` | Meshy text-, image-, and multi-image-to-3D for unique textured/PBR GLB assets |
+| `tools/graphics/seed3d_ark.py` | Volcengine Ark Doubao Seed3D 2.0 image-to-3D: one image to a textured/PBR mesh at 100k/500k/1M faces in GLB, OBJ, USD, or USDZ |
+| `tools/graphics/hi3d_3d.py` | Hi3D (Hitem3D) open-platform image- and multi-view-to-3D (`hi3dv3.0` default): geometry or textured/PBR meshes up to 5M faces in GLB, OBJ, STL, FBX, USDZ, or 3MF |
 | `tools/graphics/blender_world.py` | Blender 4.5 LTS production world assembly, terrain, lighting, camera, and Eevee Next rendering |
 | `tools/character/character_animation.py` | Local character-animation tools — character specs, SVG rig plans, pose libraries, action timelines, HyperFrames packages, and QA reports |
 | `lib/hyperframes_style_bridge.py` | Playbook → CSS custom properties + `DESIGN.md` bridge for HyperFrames workspaces |
