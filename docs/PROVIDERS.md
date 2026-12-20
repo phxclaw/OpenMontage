@@ -129,7 +129,7 @@ HI3D_SECRET_KEY=             # Hi3D Secret Key; shown once when the key is creat
 KLING_API_KEY=               # Official Kling video, image, TTS, avatar, lip sync
 KLING_API_BASE_URL=          # Optional; default https://api-singapore.klingai.com
 
-# VOLCENGINE ARK DIRECT SEEDANCE 2.0 / 2.5 API
+# VOLCENGINE ARK DIRECT SEEDANCE 2.0 / 2.5 / 2.6 API
 ARK_API_KEY=                 # API key body only; do not include the "Bearer " prefix (also unlocks seed3d_ark)
 
 # VIDEO
@@ -161,6 +161,7 @@ speculative model strings.
 | Model | Direct provider | fal.ai | Runway | ComfyUI Partner Nodes | Local ComfyUI |
 |-------|-----------------|--------|--------|-----------------------|---------------|
 | **Gemini Omni Flash** | Google `gemini_omni_video` (`gemini-omni-1.1-flash`) | `gemini_omni_fal` (T2V, I2V, references, editing) | `runway_video` model `gemini_omni_flash` | Legacy `GeminiVideoOmni` mapping is not a stable 1.1 fallback; migrate separately to `GeminiVideoOmniV2` | Not available as local weights |
+| **Seedance 2.6 / 2.6 Flash** | Volcengine `seedance_ark` variants `2.6`, `2.6-flash` (subject to Ark rollout) | — | — | — | — |
 | **Seedance 2.5** | Volcengine `seedance_ark` model variant `2.5` | `seedance_video` model version `2.5` | `runway_video` model `seedance2_5` | `ByteDance2TextToVideoNode` (hosted, paid credits) | Not available as local weights |
 | **MiniMax H3** | `minimax_video` model `MiniMax-H3` | `minimax_fal_video` (`hailuo-03`) | `runway_video` model `hailuo3` | `MinimaxHailuo03TextToVideoNode` (hosted, paid credits) | Supported with official open weights and an exported API workflow |
 | **HappyWan** | Alibaba Model Studio `happywan_dashscope_video` (`happywan`, `happywan-prime`, `happywan-prime-us`; T2V, first/last frame, references incl. video/audio, edit, extend) | `happywan_fal_video` (T2V, I2V with optional last frame, references incl. video/audio; 2–45 s, native audio) | Not offered | Not offered | Not available as local weights |
@@ -260,7 +261,7 @@ The `req_key` for video is `jimeng_ti2v_v30_pro`. Success code is `10000`. Task 
 
 ---
 
-### Volcengine Ark — Direct Seedance 2.0 and 2.5 Video Generation
+### Volcengine Ark — Direct Seedance 2.0, 2.5 and 2.6 Video Generation
 
 > **Official direct Seedance API.** Calls Volcengine Ark without routing through fal.ai or Replicate, while keeping those existing provider paths available as independent fallbacks.
 
@@ -289,6 +290,8 @@ ARK_CNY_PER_USD=7.2
 
 | Variant | Default model ID | Output |
 |---------|------------------|--------|
+| 2.6 | `doubao-seedance-2-6-261215` | 720p, 1080p, or 4K; 4–30 seconds |
+| 2.6-flash | `doubao-seedance-2-6-flash-261215` | 720p or 1080p; 4–30 seconds |
 | 2.5 | `doubao-seedance-2-5-260628` | 480p or 720p; 4–30 seconds |
 | Standard | `doubao-seedance-2-0-260128` | 480p, 720p, 1080p, or 4K |
 | Fast | `doubao-seedance-2-0-fast-260128` | 480p or 720p |
@@ -303,8 +306,36 @@ The adapter supports:
 - synchronized audio, optional last-frame return, web search for text-only requests, and output download
 - pre-submit dry-run and token-based cost estimates
 
+Select Seedance 2.6 with `model_variant: "2.6"` or `model_variant: "2.6-flash"`.
+The default `standard` still means 2.0. An exact `model` ID takes precedence over
+`ARK_SEEDANCE_MODEL`, which takes precedence over `model_variant`. Check account
+access before submitting: Ark's [create API](https://ark.volcengine.com/region:cn-beijing/docs/create-video-generation-task-api)
+lists Flash as upcoming as of 2026-12-19. The adapter does not substitute another model.
+For 2.6 standard, use `adaptive` for first/last-frame input. Standard accepts up
+to 30 image, 10 video, and 10 audio references, including audio alone. Pending
+Flash-specific documentation, the adapter retains conservative caps of 9/3/3
+and requires an image or video with audio for Flash.
+
+**2.6 on-demand rates** (CNY per million completion tokens, without / with video input):
+
+| Variant | 720p | 1080p | 4K |
+|---------|------|-------|----|
+| 2.6 | 70 / 42 | 77 / 46 | 31 / 19 |
+| 2.6-flash | 28 / 17 | 25 / 15 | — |
+
+Provide `reference_video_durations` in seconds or the 2.6 estimate budgets 30
+seconds of input. Ark's [pricing example](https://ark.volcengine.com/region:cn-beijing/docs/model-pricing)
+for 5-second 16:9 output counts at least 4 seconds of input video. For other
+outputs, pass `minimum_billable_tokens` from the
+[2.6 minimum table](https://bytedance.larkoffice.com/wiki/FXaYwxzJ5i5Zdik32ipcWzt7nxd?table=tblI6WAiGqjOjPVz&view=vewPa39Do4);
+otherwise the formula alone can underestimate charges. The floor is for preflight
+only. Actual cost uses `usage.completion_tokens` and the matching rate or an explicit
+`custom_price_cny_per_million_tokens`. For standalone `query`, supply
+`input_includes_video: true` or `false` and the original resolution if not returned
+by Ark. Without enough information to identify the rate, cost is unknown, not zero.
+
 Seedance 2.5 accepts up to 30 image, 10 video, and 10 audio references.
-Select it with `model: "2.5"` (or its exact model ID). Official token pricing is built in (verified 2026-12-01): without/with video input,
+Select it with `model_variant: "2.5"` (or its exact model ID). Official token pricing is built in (verified 2026-12-01): without/with video input,
 480p and 720p cost 70/42 CNY per million completion tokens, 1080p costs 77/46,
 and 4K costs 31/19. The adapter currently submits 2.5 at 480p/720p only; listing
 a price does not enable additional output resolutions. A 15-second 720p 9:16

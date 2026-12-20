@@ -1,4 +1,4 @@
-"""Direct Volcengine Ark adapter for the Seedance 2.0 and 2.5 model families.
+"""Direct Volcengine Ark adapter for the Seedance 2.0, 2.5 and 2.6 model families.
 
 The Ark API is asynchronous: create a task, poll its status, then download the
 24-hour result URL immediately.  This provider is intentionally independent
@@ -37,10 +37,10 @@ from tools.base_tool import (
 
 
 class SeedanceArkVideo(BaseTool):
-    """Generate Seedance 2.0/2.5 video through Volcengine Ark's official REST API."""
+    """Generate Seedance 2.0/2.5/2.6 video through Volcengine Ark's official REST API."""
 
     name = "seedance_ark"
-    version = "0.2.0"
+    version = "0.3.0"
     tier = ToolTier.GENERATE
     capability = "video_generation"
     provider = "ark"
@@ -50,7 +50,11 @@ class SeedanceArkVideo(BaseTool):
     runtime = ToolRuntime.API
 
     BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
+    SEEDANCE_26 = frozenset({"2.6", "2.6-flash"})
+    LONG_OUTPUT = SEEDANCE_26 | {"2.5"}
     MODEL_IDS = {
+        "2.6": "doubao-seedance-2-6-261215",
+        "2.6-flash": "doubao-seedance-2-6-flash-261215",
         "2.5": "doubao-seedance-2-5-260628",
         "standard": "doubao-seedance-2-0-260128",
         "fast": "doubao-seedance-2-0-fast-260128",
@@ -77,8 +81,16 @@ class SeedanceArkVideo(BaseTool):
     MAX_REQUEST_BYTES = 64 * 1024 * 1024
 
     # Official on-demand prices, CNY per million completion tokens.
-    # Verified 2026-12-01: https://ark.volcengine.com/docs/model-pricing
+    # Verified 2026-12-19: https://ark.volcengine.com/docs/model-pricing
     PRICE_CNY_PER_MILLION = {
+        "2.6": {
+            "without_video": {"720p": 70.0, "1080p": 77.0, "4k": 31.0},
+            "with_video": {"720p": 42.0, "1080p": 46.0, "4k": 19.0},
+        },
+        "2.6-flash": {
+            "without_video": {"720p": 28.0, "1080p": 25.0},
+            "with_video": {"720p": 17.0, "1080p": 15.0},
+        },
         "2.5": {
             "without_video": {"480p": 70.0, "720p": 70.0, "1080p": 77.0, "4k": 31.0},
             "with_video": {"480p": 42.0, "720p": 42.0, "1080p": 46.0, "4k": 19.0},
@@ -173,9 +185,9 @@ class SeedanceArkVideo(BaseTool):
         "aspect_ratio": True,
     }
     best_for = [
-        "direct Volcengine Ark Seedance 2.0 generation without a gateway",
+        "direct Volcengine Ark Seedance 2.0, 2.5 and 2.6 generation without a gateway",
         "multimodal reference video with native synchronized audio",
-        "Standard 1080p or 4K output and Fast/Mini lower-cost output",
+        "Seedance 2.6 up to 4K or 2.6 Flash up to 1080p",
     ]
     not_good_for = [
         "offline generation",
@@ -204,7 +216,7 @@ class SeedanceArkVideo(BaseTool):
             },
             "model_variant": {
                 "type": "string",
-                "enum": ["2.5", "standard", "fast", "mini"],
+                "enum": list(MODEL_IDS),
                 "default": "standard",
             },
             "model": {
@@ -218,12 +230,13 @@ class SeedanceArkVideo(BaseTool):
                 "type": "number",
                 "exclusiveMinimum": 0,
                 "description": (
+                    "Optional rate override for 2.5 and 2.6. "
                     "Required for a custom Endpoint or unknown future model "
                     "so budget checks never treat unknown pricing as free."
                 ),
             },
             "duration": {
-                "description": "Integer seconds 4-15, or -1/'auto'.",
+                "description": "Integer seconds 4-30 (2.5/2.6) or 4-15 (2.0), or -1/'auto'.",
                 "default": 5,
             },
             "aspect_ratio": {
@@ -242,6 +255,7 @@ class SeedanceArkVideo(BaseTool):
             "resolution": {
                 "type": "string",
                 "enum": ["480p", "720p", "1080p", "4k"],
+                "description": "2.6: 720p, 1080p or 4k; 2.6-flash: 720p or 1080p.",
                 "default": "720p",
             },
             "generate_audio": {"type": "boolean", "default": True},
@@ -271,6 +285,18 @@ class SeedanceArkVideo(BaseTool):
             },
             "end_image_path": {"type": "string"},
             "end_image_url": {"type": "string"},
+            "minimum_billable_tokens": {
+                "type": "integer",
+                "minimum": 1,
+                "description": (
+                    "Optional floor from Ark's 2.6 video-input pricing table for "
+                    "the chosen output resolution, ratio and duration. Estimate only."
+                ),
+            },
+            "input_includes_video": {
+                "type": "boolean",
+                "description": "For query: did the original input include video?",
+            },
             "reference_video_url": {"type": "string"},
             "reference_video_urls": {
                 "type": "array",
@@ -282,7 +308,7 @@ class SeedanceArkVideo(BaseTool):
             },
             "reference_video_durations": {
                 "type": "array",
-                "items": {"type": "number", "minimum": 2, "maximum": 15},
+                "items": {"type": "number", "minimum": 2, "maximum": 30},
                 "description": "Optional durations used for preflight cost estimation.",
             },
             "reference_audio_url": {"type": "string"},
@@ -297,7 +323,7 @@ class SeedanceArkVideo(BaseTool):
             },
             "reference_audio_durations": {
                 "type": "array",
-                "items": {"type": "number", "minimum": 2, "maximum": 15},
+                "items": {"type": "number", "minimum": 2, "maximum": 30},
                 "description": (
                     "Optional durations for remote audio preflight; local "
                     "audio is probed automatically."
@@ -356,6 +382,15 @@ class SeedanceArkVideo(BaseTool):
         "Confirm the local artifact before the 24-hour remote URL expires",
     ]
 
+    def get_info(self) -> dict[str, Any]:
+        info = super().get_info()
+        # Exact model routing in video_selector, without restricting custom endpoints.
+        info["model_catalog"] = {
+            model: {"model_variant": variant}
+            for variant, model in self.MODEL_IDS.items()
+        }
+        return info
+
     def _get_api_key(self) -> str | None:
         return os.environ.get("ARK_API_KEY")
 
@@ -371,55 +406,94 @@ class SeedanceArkVideo(BaseTool):
             return ToolStatus.UNAVAILABLE
         return ToolStatus.AVAILABLE
 
+    def _resolution(self, inputs: dict[str, Any], variant: str | None) -> str:
+        resolution = str(inputs.get("resolution", "720p")).lower()
+        if resolution not in self.OUTPUT_DIMENSIONS:
+            raise ValueError("resolution must be 480p, 720p, 1080p, or 4k")
+        if variant in self.SEEDANCE_26:
+            allowed = ("720p", "1080p", "4k") if variant == "2.6" else ("720p", "1080p")
+            if resolution not in allowed:
+                raise ValueError(
+                    f"{variant} supports only {', '.join(allowed)} resolution"
+                )
+        return resolution
+
     def estimate_token_usage(self, inputs: dict[str, Any]) -> int:
         """Estimate billable completion tokens using Ark's published formula."""
         _, variant = self._resolve_model(inputs)
-        max_duration = 30 if variant == "2.5" else 15
+        max_duration = 30 if variant in self.LONG_OUTPUT else 15
         duration = self._normalize_duration(inputs.get("duration", 5), max_duration)
         output_seconds = max_duration if duration == -1 else duration
         video_refs = list(inputs.get("reference_video_urls") or [])
         if inputs.get("reference_video_url"):
             video_refs.append(inputs["reference_video_url"])
         video_durations = list(inputs.get("reference_video_durations") or [])
+        if variant in self.SEEDANCE_26 and video_durations and not video_refs:
+            raise ValueError("reference_video_durations requires video references")
         # A video reference changes both the token formula and the price tier.
-        # When duration metadata is absent, use the official 15-second combined
-        # maximum as a conservative preflight upper bound instead of reporting
-        # a deceptively cheap output-only estimate.
+        # Use the full input allowance when metadata is missing.
         if video_refs and len(video_durations) != len(video_refs):
-            input_video_seconds = 15.0
+            input_video_seconds = 30.0 if variant in self.SEEDANCE_26 else 15.0
         else:
             input_video_seconds = sum(float(value) for value in video_durations)
-        resolution = str(inputs.get("resolution", "720p")).lower()
+        resolution = self._resolution(inputs, variant)
         ratio = str(inputs.get("aspect_ratio", "16:9"))
+        minimum = 0
+        if video_refs and variant in self.SEEDANCE_26:
+            if "minimum_billable_tokens" in inputs:
+                minimum = inputs["minimum_billable_tokens"]
+                if type(minimum) is not int or minimum < 1:
+                    raise ValueError(
+                        "minimum_billable_tokens must be a positive integer"
+                    )
+            # Ark's 5 s, 16:9 price example bills 2–4 s inputs as 4 s.
+            # Do not extrapolate this floor to other durations or ratios.
+            if output_seconds == 5 and ratio == "16:9":
+                input_video_seconds = max(input_video_seconds, 4.0)
         if ratio == "adaptive":
             ratio = "16:9"
         width, height = self.OUTPUT_DIMENSIONS[resolution][ratio]
-        return round(
+        tokens = round(
             (input_video_seconds + output_seconds) * width * height * 24 / 1024
         )
+        return max(tokens, minimum)
 
-    def estimate_cost_cny(self, inputs: dict[str, Any]) -> float:
-        model, variant = self._resolve_model(inputs)
-        del model
-        if variant is None or (
-            variant == "2.5" and "custom_price_cny_per_million_tokens" in inputs
-        ):
-            rate = self._get_custom_price(inputs, required=True)
-            return round(
-                self.estimate_token_usage(inputs) * rate / 1_000_000,
-                4,
-            )
-        resolution = str(inputs.get("resolution", "720p")).lower()
+    def _token_rate(
+        self,
+        inputs: dict[str, Any],
+        variant: str | None,
+        resolution: str,
+        *,
+        query: bool = False,
+    ) -> float | None:
+        custom = "custom_price_cny_per_million_tokens" in inputs
+        if custom and (variant is None or variant in {"2.5", "2.6", "2.6-flash"}):
+            return self._get_custom_price(inputs)
+        if variant is None:
+            return None
         with_video = bool(
             inputs.get("reference_video_url") or inputs.get("reference_video_urls")
         )
+        # A standalone query may not include the original request. Avoid
+        # silently using the no-video rate when the tier is unknown.
+        if not with_video and (query or variant not in self.SEEDANCE_26):
+            flag = inputs.get("input_includes_video")
+            if variant in self.SEEDANCE_26 and not isinstance(flag, bool):
+                return None
+            with_video = bool(flag)
         condition = "with_video" if with_video else "without_video"
-        try:
-            rate = self.PRICE_CNY_PER_MILLION[variant][condition][resolution]
-        except KeyError:
-            # A custom Endpoint/Model may have different pricing.  Returning
-            # zero is safer than presenting a fabricated official estimate.
-            return 0.0
+        return self.PRICE_CNY_PER_MILLION[variant][condition].get(resolution)
+
+    def estimate_cost_cny(self, inputs: dict[str, Any]) -> float:
+        _, variant = self._resolve_model(inputs)
+        resolution = self._resolution(inputs, variant)
+        rate = self._token_rate(inputs, variant, resolution)
+        if rate is None:
+            raise ValueError(
+                "pricing is unknown for this Ark Endpoint/Model or resolution; "
+                "check resolution or set custom_price_cny_per_million_tokens "
+                "before a paid create"
+            )
         return round(self.estimate_token_usage(inputs) * rate / 1_000_000, 4)
 
     def estimate_cost(self, inputs: dict[str, Any]) -> float:
@@ -427,17 +501,11 @@ class SeedanceArkVideo(BaseTool):
         return round(self.estimate_cost_cny(inputs) / cny_per_usd, 4)
 
     @staticmethod
-    def _get_custom_price(inputs: dict[str, Any], *, required: bool) -> float:
+    def _get_custom_price(inputs: dict[str, Any]) -> float:
+        raw = inputs["custom_price_cny_per_million_tokens"]
         try:
-            raw = inputs["custom_price_cny_per_million_tokens"]
-        except KeyError as exc:
-            if not required:
-                return 0.0
-            raise ValueError(
-                "pricing is unknown for a custom Ark Endpoint/Model; "
-                "set custom_price_cny_per_million_tokens before a paid create"
-            ) from exc
-        try:
+            if isinstance(raw, bool):
+                raise TypeError
             value = float(raw)
         except (TypeError, ValueError) as exc:
             raise ValueError(
@@ -518,8 +586,11 @@ class SeedanceArkVideo(BaseTool):
                         "cost_estimate_note": (
                             "Official formula estimate; actual usage comes "
                             "from usage.completion_tokens and minimum billable "
-                            "tokens may apply. Missing reference-video duration "
-                            "is estimated at the official 15-second maximum."
+                            "tokens may apply. For 2.6 video input outside the "
+                            "5s 16:9 example, supply minimum_billable_tokens from "
+                            "Ark's table or the estimate may be low. Missing "
+                            "reference-video duration "
+                            "uses 30 seconds for 2.6 and 15 seconds otherwise."
                         ),
                         "cost_estimate_status": (
                             "unknown_custom_model"
@@ -703,16 +774,25 @@ class SeedanceArkVideo(BaseTool):
             )
 
         model, variant = self._resolve_model(inputs)
-        resolution = str(inputs.get("resolution", "720p")).lower()
-        if resolution not in self.OUTPUT_DIMENSIONS:
-            raise ValueError("resolution must be 480p, 720p, 1080p, or 4k")
+        resolution = self._resolution(inputs, variant)
         if variant in {"2.5", "fast", "mini"} and resolution not in {
             "480p",
             "720p",
         }:
             raise ValueError(f"{variant} supports only 480p or 720p resolution")
 
-        ratio = str(inputs.get("aspect_ratio", "16:9"))
+        frame_input = variant == "2.6" and operation == "image_to_video"
+        ratio = str(inputs.get("aspect_ratio", "adaptive" if frame_input else "16:9"))
+        if frame_input and ratio != "adaptive":
+            raise ValueError("2.6 image_to_video requires adaptive aspect_ratio")
+        if (
+            operation == "image_to_video"
+            and variant in self.SEEDANCE_26
+            and (
+                inputs.get("reference_video_url") or inputs.get("reference_video_urls")
+            )
+        ):
+            raise ValueError("use reference_to_video for video references")
         valid_ratios = {
             "adaptive",
             "21:9",
@@ -727,7 +807,7 @@ class SeedanceArkVideo(BaseTool):
                 "aspect_ratio must be adaptive, 21:9, 16:9, 4:3, 1:1, 3:4, or 9:16"
             )
 
-        max_duration = 30 if variant == "2.5" else 15
+        max_duration = 30 if variant in self.LONG_OUTPUT else 15
         duration = self._normalize_duration(inputs.get("duration", 5), max_duration)
         prompt = str(inputs.get("prompt") or "").strip()
         content: list[dict[str, Any]] = []
@@ -772,10 +852,13 @@ class SeedanceArkVideo(BaseTool):
                 image_refs.append(inputs["reference_image_url"])
             if inputs.get("reference_image_path"):
                 image_refs.append(inputs["reference_image_path"])
-            max_images = 30 if variant == "2.5" else 9
-            max_videos = 10 if variant == "2.5" else 3
-            max_audios = 10 if variant == "2.5" else 3
-            max_reference_seconds = 30 if variant == "2.5" else 15
+            # Keep the adapter's conservative reference-count caps for Flash
+            # until Ark documents its own limits.
+            expanded_refs = variant in {"2.5", "2.6"}
+            max_images = 30 if expanded_refs else 9
+            max_videos = max_audios = 10 if expanded_refs else 3
+            max_audio_seconds = 30 if expanded_refs else 15
+            max_video_seconds = 30 if variant in self.LONG_OUTPUT else 15
             if len(image_refs) > max_images:
                 raise ValueError(
                     f"reference_to_video accepts at most {max_images} reference images"
@@ -797,19 +880,16 @@ class SeedanceArkVideo(BaseTool):
                         "reference videos"
                     )
                 if any(
-                    float(value) < 2 or float(value) > max_reference_seconds
+                    not 2 <= float(value) <= max_video_seconds
                     for value in video_durations
                 ):
                     raise ValueError(
-                        f"each reference video duration must be 2 to {max_reference_seconds} seconds"
+                        f"each reference video duration must be 2 to {max_video_seconds} seconds"
                     )
-                if (
-                    sum(float(value) for value in video_durations)
-                    > max_reference_seconds
-                ):
+                if sum(float(value) for value in video_durations) > max_video_seconds:
                     raise ValueError(
                         "all reference videos together must be at most "
-                        f"{max_reference_seconds} seconds"
+                        f"{max_video_seconds} seconds"
                     )
 
             audio_refs = list(inputs.get("reference_audio_urls") or [])
@@ -820,8 +900,7 @@ class SeedanceArkVideo(BaseTool):
                 audio_refs.append(inputs["reference_audio_path"])
             if len(audio_refs) > max_audios:
                 raise ValueError(
-                    "reference_to_video accepts at most 3 reference audio "
-                    f"clips (maximum {max_audios})"
+                    f"reference_to_video accepts at most {max_audios} reference audio clips"
                 )
             audio_durations = list(inputs.get("reference_audio_durations") or [])
             if audio_durations:
@@ -831,40 +910,39 @@ class SeedanceArkVideo(BaseTool):
                         "reference audio clips"
                     )
                 if any(
-                    float(value) < 2 or float(value) > max_reference_seconds
+                    not 2 <= float(value) <= max_audio_seconds
                     for value in audio_durations
                 ):
                     raise ValueError(
-                        f"each reference audio duration must be 2 to {max_reference_seconds} seconds"
+                        f"each reference audio duration must be 2 to {max_audio_seconds} seconds"
                     )
-                if (
-                    sum(float(value) for value in audio_durations)
-                    > max_reference_seconds
-                ):
+                if sum(float(value) for value in audio_durations) > max_audio_seconds:
                     raise ValueError(
                         "all reference audio clips together must be at most "
-                        f"{max_reference_seconds} seconds"
+                        f"{max_audio_seconds} seconds"
                     )
+            # Probe local files and data URIs here, once, with the model's
+            # duration limit rather than a second generic 15-second check.
             local_audio_durations = [
                 duration
                 for ref in audio_refs
                 if (
                     duration := self._local_or_data_audio_duration(
-                        str(ref), max_seconds=max_reference_seconds
+                        str(ref), max_seconds=max_audio_seconds
                     )
                 )
                 is not None
             ]
-            if sum(local_audio_durations) > max_reference_seconds:
+            if sum(local_audio_durations) > max_audio_seconds:
                 raise ValueError(
                     "all local reference audio clips together must be at "
-                    f"most {max_reference_seconds} seconds"
+                    f"most {max_audio_seconds} seconds"
                 )
-            if audio_refs and not (image_refs or video_refs):
+            if variant != "2.6" and audio_refs and not (image_refs or video_refs):
                 raise ValueError(
                     "reference audio requires at least one reference image or video"
                 )
-            if not (image_refs or video_refs):
+            if not (image_refs or video_refs or audio_refs):
                 raise ValueError(
                     "reference_to_video requires at least one image or video"
                 )
@@ -884,7 +962,9 @@ class SeedanceArkVideo(BaseTool):
                 self._audio_content(ref, role="reference_audio") for ref in audio_refs
             )
 
-        if inputs.get("web_search") and len(content) != 1:
+        if inputs.get("web_search") and (
+            len(content) != 1 or content[0]["type"] != "text"
+        ):
             raise ValueError("web_search is supported only for pure text input")
 
         payload: dict[str, Any] = {
@@ -916,7 +996,9 @@ class SeedanceArkVideo(BaseTool):
     def _resolve_model(self, inputs: dict[str, Any]) -> tuple[str, str | None]:
         variant = str(inputs.get("model_variant", "standard")).lower()
         if variant not in self.MODEL_IDS:
-            raise ValueError("model_variant must be 2.5, standard, fast, or mini")
+            raise ValueError(
+                f"model_variant must be one of: {', '.join(self.MODEL_IDS)}"
+            )
         model = str(
             inputs.get("model")
             or os.environ.get("ARK_SEEDANCE_MODEL")
@@ -1050,8 +1132,6 @@ class SeedanceArkVideo(BaseTool):
             )
         if label == "image":
             self._validate_local_image(path)
-        elif label == "audio":
-            self._probe_local_audio_duration(path)
         encoded = base64.b64encode(path.read_bytes()).decode("ascii")
         return f"data:{mime};base64,{encoded}"
 
@@ -1086,7 +1166,7 @@ class SeedanceArkVideo(BaseTool):
         max_bytes: int,
         label: str,
     ) -> str:
-        mime, decoded = self._decode_data_uri(
+        _, decoded = self._decode_data_uri(
             value,
             suffix_to_mime=suffix_to_mime,
             max_bytes=max_bytes,
@@ -1094,8 +1174,6 @@ class SeedanceArkVideo(BaseTool):
         )
         if label == "image":
             self._validate_image_bytes(decoded, "Data URI")
-        elif label == "audio":
-            self._probe_audio_bytes(decoded, mime)
         return value
 
     @staticmethod
@@ -1400,27 +1478,14 @@ class SeedanceArkVideo(BaseTool):
         if task.get("model"):
             model_inputs["model"] = task["model"]
         _, variant = self._resolve_model(model_inputs)
+        query = inputs.get("task_action") == "query"
+        default_resolution = "" if query and variant in self.SEEDANCE_26 else "720p"
         resolution = str(
-            task.get("resolution") or inputs.get("resolution", "720p")
+            task.get("resolution") or inputs.get("resolution", default_resolution)
         ).lower()
-        condition = (
-            "with_video"
-            if inputs.get("input_includes_video")
-            or inputs.get("reference_video_url")
-            or inputs.get("reference_video_urls")
-            else "without_video"
-        )
-        if variant is None or (
-            variant == "2.5" and "custom_price_cny_per_million_tokens" in inputs
-        ):
-            if "custom_price_cny_per_million_tokens" not in inputs:
-                return None
-            rate = self._get_custom_price(inputs, required=False)
-        else:
-            try:
-                rate = self.PRICE_CNY_PER_MILLION[variant][condition][resolution]
-            except KeyError:
-                return None
+        rate = self._token_rate(inputs, variant, resolution, query=query)
+        if rate is None:
+            return None
         return round(float(tokens) * rate / 1_000_000, 4)
 
     def _cost_from_task(
