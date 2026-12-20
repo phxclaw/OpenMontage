@@ -128,7 +128,7 @@ KLING_API_KEY=               # Official Kling video, image, TTS, avatar, lip syn
 KLING_API_BASE_URL=          # Optional; default https://api-singapore.klingai.com
 
 # VOLCENGINE ARK DIRECT SEEDANCE 2.0 / 2.5 API
-ARK_API_KEY=                 # API key body only; do not include the "Bearer " prefix
+ARK_API_KEY=                 # API key body only; do not include the "Bearer " prefix (also unlocks seed3d_ark)
 
 # VIDEO
 PIKA_API_KEY=                # Pika H3 Flex via the Pika API (native audio, references, 4k)
@@ -722,6 +722,125 @@ Things to know before a paid run:
   exposed by this tool.
 
 > **Free tier:** None for the API. Creating tasks needs a paid Meshy plan with API credits.
+
+---
+
+### Volcengine Ark — Seed3D Image-to-3D
+
+**Tool:** `seed3d_ark`
+**Env var:** `ARK_API_KEY` (the same key as `seedance_ark`; body only, no `Bearer ` prefix)
+**Skill:** `.agents/skills/3d-asset-generation/SKILL.md`
+**Sign up:** [Volcengine Ark API key console](https://console.volcengine.com/ark/region:cn-beijing/apiKey); activate Doubao-Seed3D-2.0 for the account
+
+Doubao Seed3D 2.0 (`doubao-seed3d-2-0-260328`) turns one image into one
+textured PBR mesh for the `3d_asset_generation` capability. It is independent of
+the video tools: it is not a `video_generation` provider and `video_selector`
+never routes to it.
+
+| Input | Values | Default |
+|-------|--------|---------|
+| `image_path` or `image_url` | Exactly one image. A local file is sent as base64; a URL must be public `http(s)` or `data:image/<format>;base64,...` | — |
+| `subdivision_level` | `low` (100,000 faces), `medium` (500,000), `high` (1,000,000) | `medium` |
+| `file_format` | `glb`, `obj`, `usd`, `usdz` | `glb` |
+| `output_path` | Where the model goes; the extension is set from the format | — |
+| `task_action` | `generate`, `query`, `cancel` | `generate` |
+
+Image limits: jpeg, png, webp, bmp, tiff, or gif; under 30 MB; each side
+300–6000 px; width/height between 0.4 and 2.5. Local files and data URIs are
+checked before anything is sent. There is no text prompt, no seed, and no
+multi-image input.
+
+The API is asynchronous. The tool sends
+`POST /api/v3/contents/generations/tasks` with the two options as text flags
+(`--subdivisionlevel medium --fileformat glb`), polls
+`GET /api/v3/contents/generations/tasks/{id}` until the task ends, then
+downloads `content.file_url`, which is a `.zip` holding the files in the
+requested format.
+
+```python
+from tools.tool_registry import registry
+
+registry.discover()
+seed3d_ark = registry.get("seed3d_ark")
+
+# 1. Free preflight: validates the image and options, prices the call, sends nothing.
+plan = seed3d_ark.dry_run({
+    "image_path": "projects/robot-launch/assets/images/robot-concept.png",
+    "output_path": "projects/robot-launch/assets/models/robot.glb",
+    "subdivision_level": "medium",
+    "file_format": "glb",
+})
+
+# 2. Paid call (CNY 2.40 when it succeeds). Waits up to timeout_seconds.
+result = seed3d_ark.execute({
+    "image_path": "projects/robot-launch/assets/images/robot-concept.png",
+    "output_path": "projects/robot-launch/assets/models/robot.glb",
+})
+
+# 3. If step 2 timed out, collect the same task. This never creates a new one.
+result = seed3d_ark.execute({
+    "task_action": "query",
+    "output_path": "projects/robot-launch/assets/models/robot.glb",
+})
+```
+
+Pass `wait: false` to return as soon as the task is created, and `usdz`, `obj`,
+or `usd` as `file_format` for other pipelines. `data.output` is the model file,
+`data.files` is everything that was unpacked, and a `.provenance.json` file
+next to the model records the task id, model, options, and cost.
+
+Pricing (checked against
+[Ark model pricing](https://ark.volcengine.com/docs/model-pricing) on
+2026-12-20): **CNY 2.40 per successfully generated 3D file**, the same for
+every face tier and format. Failed, cancelled, and expired tasks are not
+billed. `estimate_cost()` converts with `ARK_CNY_PER_USD` (default 7.2, about
+$0.33); that is a planning rate, not a billing rate. Ark's published limits for
+this model are 300 requests per minute and 5 concurrent tasks; generation takes
+from a few minutes to more than ten.
+
+Things to know before a paid run:
+
+- **One submission per asset.** The create request is sent once and never
+  retried. Before sending it the tool writes `<output name>.seed3d-job.json`
+  next to the output. While that record shows a task that may still finish, or
+  a create request whose answer never arrived, another `generate` for the same
+  `output_path` is refused. Collect the task with `task_action: "query"`, or
+  pass `allow_resubmit: true` to pay for a new one on purpose. While waiting,
+  only rate limits, server errors, and network failures are retried.
+- **Results last 24 hours.** Ark deletes the generated file 24 hours after the
+  task finishes. A successful task whose download failed is still billed; the
+  error says so and the result can be collected again with `query` at no
+  further charge until it expires.
+- **The download link is treated as a secret.** `file_url` is a signed link.
+  The tool fetches it over HTTPS only, without the API key, checks every
+  redirect, and never returns, logs, or stores it. Error messages have API
+  keys, URL query strings, and base64 image data removed.
+- **Archives are unpacked defensively.** Paths that leave the output folder,
+  symbolic links, encrypted archives, more than 2,000 files, downloads over
+  2 GB, and archives that unpack to more than 4 GB are refused. If unpacking
+  fails, the downloaded archive is kept as `<output name>.seed3d.zip` so a paid
+  result is not lost.
+- **Where files land.** A GLB or USDZ model is written to `output_path`. If an
+  OBJ or USD archive holds several files, they stay together in
+  `<output name>_files/` so material and texture references keep working, and
+  `data.output` points at the model inside it. Existing files are not replaced
+  unless `overwrite: true` is passed; this is checked before the paid request.
+- **Cancel is limited.** Ark can cancel only a queued task. `task_action:
+  "cancel"` checks the status first and refuses otherwise, because the same
+  API call on a finished task deletes its record. The check and the cancel are
+  two requests, so do not cancel a task that is about to start.
+- **Cost is reported once.** `cost_usd` is set by the call that first sees the
+  task succeed through its job record. A `query` by bare `task_id` with no job
+  record reports no cost and says so in `data.billing_note`; add the charge by
+  hand if the task was created outside this workspace.
+- Optional overrides: `ARK_SEED3D_MODEL` (a model or endpoint id; the built-in
+  price is assumed), `ARK_BASE_URL` (must be `https://`), `ARK_CNY_PER_USD`.
+
+Official references:
+[3D generation guide](https://ark.volcengine.com/docs/3d-generation),
+[create task](https://ark.volcengine.com/docs/create-3d-generation-task-api),
+[query task](https://ark.volcengine.com/docs/get-3d-generation-task-api),
+[cancel or delete task](https://ark.volcengine.com/docs/delete-3d-api).
 
 ---
 
@@ -1752,7 +1871,7 @@ These tools require only FFmpeg or Python packages — no GPU, no API key.
 | **Atlas Cloud** | `ATLASCLOUD_API_KEY` | `atlas_image`, `atlas_video` | Pay-as-you-go |
 | **Meshy** | `MESHY_API_KEY` | `meshy_3d` | Prepaid credits (5–30 per asset) |
 | **Kling Official** | `KLING_API_KEY` | `kling_official_video`, `kling_official_image`, `kling_tts`, `kling_avatar`, `kling_lip_sync` | Pay-as-you-go |
-| **Volcengine Ark** | `ARK_API_KEY` | `seedance_ark` | Pay-as-you-go |
+| **Volcengine Ark** | `ARK_API_KEY` | `seedance_ark`, `seed3d_ark` | Pay-as-you-go (Seed3D: CNY 2.40 per generated file) |
 | **Alibaba Model Studio (HappyWan)** | `DASHSCOPE_API_KEY` + `DASHSCOPE_WORKSPACE_ID` + `DASHSCOPE_REGION` | `happywan_dashscope_video` | Pay-as-you-go (CNY per second; cn-beijing tariff built in, other regions need `price_per_second_usd`) |
 | **MiniMax direct** | `MINIMAX_API_KEY` | `minimax_image`, `minimax_video` | Pay-as-you-go |
 | **Pika** | `PIKA_API_KEY` | `pika_video` | Prepaid, per output second ($0.01–0.08/s) |

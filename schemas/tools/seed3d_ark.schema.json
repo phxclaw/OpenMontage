@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "openmontage/tools/seed3d_ark",
+  "title": "Ark Seed3D Image-to-3D Input",
+  "type": "object",
+  "properties": {
+    "task_action": {"type": "string", "enum": ["generate", "query", "cancel"]},
+    "image_path": {"type": "string"},
+    "image_url": {"type": "string"},
+    "output_path": {"type": "string"},
+    "subdivision_level": {"type": "string", "enum": ["low", "medium", "high"]},
+    "file_format": {"type": "string", "enum": ["glb", "obj", "usd", "usdz"]},
+    "model": {"type": "string"},
+    "task_id": {"type": "string"},
+    "wait": {"type": "boolean"},
+    "poll_interval_seconds": {"type": "number", "minimum": 1, "maximum": 60},
+    "timeout_seconds": {"type": "number", "minimum": 30, "maximum": 3600},
+    "keep_archive": {"type": "boolean"},
+    "overwrite": {"type": "boolean"},
+    "allow_resubmit": {"type": "boolean"},
+    "dry_run": {"type": "boolean"}
+  },
+  "additionalProperties": false
+}
