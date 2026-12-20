@@ -122,6 +122,8 @@ ATLASCLOUD_API_KEY=          # Atlas Cloud image/video gateway
 
 # 3D ASSETS
 MESHY_API_KEY=               # Meshy text/image/multi-image-to-3D GLB assets (prepaid credits)
+HI3D_ACCESS_KEY=             # Hi3D (Hitem3D) open-platform Access Key for hi3d_3d (prepaid credits)
+HI3D_SECRET_KEY=             # Hi3D Secret Key; shown once when the key is created
 
 # KLING OFFICIAL DIRECT API
 KLING_API_KEY=               # Official Kling video, image, TTS, avatar, lip sync
@@ -841,6 +843,165 @@ Official references:
 [create task](https://ark.volcengine.com/docs/create-3d-generation-task-api),
 [query task](https://ark.volcengine.com/docs/get-3d-generation-task-api),
 [cancel or delete task](https://ark.volcengine.com/docs/delete-3d-api).
+
+---
+
+### Hi3D (Hitem3D) — Image-to-3D
+
+**Tool:** `hi3d_3d`
+**Env vars:** `HI3D_ACCESS_KEY` and `HI3D_SECRET_KEY` (both required)
+**Skill:** `.agents/skills/3d-asset-generation/SKILL.md`
+**Sign up:** [Hi3D API keys](https://platform.hi3d.cn/console/apiKey); activate a trial package or buy API credits first
+
+Hi3D (formerly Hitem3D) turns one image, or two to four views of one object,
+into one mesh for the `3d_asset_generation` capability. The default model is
+`hi3dv3.0`, the newest the open platform lists. The tool covers geometry-only
+and geometry-plus-texture generation; texturing an existing mesh
+(`request_type=2`) and the relief, embroidery, splitting, and multicolor
+endpoints are not wrapped.
+
+| Input | Values | Default |
+|-------|--------|---------|
+| `image_path` | One local png, jpeg, or webp file, up to 20 MB | — |
+| `view_image_paths` | `{front, back, left, right}` with two to four local files; `front` is required. Not together with `image_path` | — |
+| `model` | `hi3dv3.0`, `hitem3dv2.1`, `hitem3dv2.0`, `hitem3dv1.5`, `scene-portraitv2.1`, `scene-portraitv2.0`, `scene-portraitv1.5` | `hi3dv3.0` |
+| `resolution` | Depends on the model; see the price table | `2048quality` for `hi3dv3.0`; required for every other model |
+| `generation_mode` | `geometry_and_texture`, `geometry` | `geometry_and_texture` |
+| `pbr` | `true`, `false`; v2.0, v2.1, and v3.0 models with texture only | `true` where supported |
+| `remove_background` | `true`, `false` | `true` |
+| `delight_strength` | 0.0–1.0 in steps of 0.1; v2.0, v2.1, and v3.0 models | Hi3D's own default (0.5) |
+| `face_count` | 100,000–5,000,000 | Hi3D's own default |
+| `file_format` | `glb`, `obj`, `stl`, `fbx`, `usdz`, `3mf` | `glb` |
+| `output_path` | Where the model goes; a model extension is replaced by the format's, any other name gets it appended | — |
+| `task_action` | `generate`, `query` | `generate` |
+
+Images are uploaded as files; the API has no image-URL field, no text prompt,
+and no seed. `2048flash` takes one image only. Hi3D recommends 1,000,000 faces
+for `1024` and `2048flash`, 2,000,000 for the `1536` family and `2048quality`,
+and 5,000,000 for `2048master`.
+
+The API is asynchronous. The tool sends `POST /open-api/v1/auth/token` with
+the two keys as HTTP Basic credentials, uses the returned `accessToken` as a
+Bearer token, uploads the images with a multipart
+`POST /open-api/v1/submit-task`, polls
+`GET /open-api/v1/query-task?task_id=...` until `data.state` is `success` or
+`failed`, then downloads `data.url`.
+
+```python
+from tools.tool_registry import registry
+
+registry.discover()
+hi3d_3d = registry.get("hi3d_3d")
+
+# 1. Free preflight: validates the images and options, prices the call, sends nothing.
+plan = hi3d_3d.dry_run({
+    "image_path": "projects/robot-launch/assets/images/robot-concept.png",
+    "output_path": "projects/robot-launch/assets/models/robot.glb",
+    "resolution": "2048flash",
+})
+
+# 2. Paid call (15 credits for 2048flash with texture and PBR). Waits up to timeout_seconds.
+result = hi3d_3d.execute({
+    "image_path": "projects/robot-launch/assets/images/robot-concept.png",
+    "output_path": "projects/robot-launch/assets/models/robot.glb",
+    "resolution": "2048flash",
+})
+
+# 3. If step 2 timed out, collect the same task. This never creates a new one.
+result = hi3d_3d.execute({
+    "task_action": "query",
+    "output_path": "projects/robot-launch/assets/models/robot.glb",
+})
+```
+
+Pass `wait: false` to return as soon as the task is created. `data.output` is
+the stored file and a `.provenance.json` file next to it records the task id,
+model, options, and credits.
+
+Pricing (checked against
+[Hi3D model pricing](https://docs.hi3d.cn/en/api/getting-started/pricing) on
+2026-12-20): one credit costs **CNY 0.14** on the China site. Credits per task:
+
+| Model | Resolution | Geometry | + Texture | + PBR | Total | CNY |
+|-------|------------|---------:|----------:|------:|------:|----:|
+| `hi3dv3.0` | `2048flash` | 5 | 5 | 5 | 15 | 2.10 |
+| `hi3dv3.0` | `2048quality` | 30 | 10 | 5 | 45 | 6.30 |
+| `hi3dv3.0` | `2048master` | 130 | 10 | 5 | 145 | 20.30 |
+| `hitem3dv2.1` | `1536fast` | 10 | 10 | 5 | 25 | 3.50 |
+| `hitem3dv2.1` | `1536pro` | 30 | 10 | 5 | 45 | 6.30 |
+| `hitem3dv2.0` | `1536` | 20 | 10 | 5 | 35 | 4.90 |
+| `hitem3dv2.0` | `1536pro` | 30 | 10 | 5 | 45 | 6.30 |
+| `hitem3dv1.5` | `512` | 5 | 10 | — | 15 | 2.10 |
+| `hitem3dv1.5` | `1024` | 10 | 10 | — | 20 | 2.80 |
+| `hitem3dv1.5` | `1536` | 20 | 10 | — | 30 | 4.20 |
+| `hitem3dv1.5` | `1536pro` | 30 | 10 | — | 40 | 5.60 |
+| `scene-portraitv2.1` | `1536profast` | 10 | 10 | 5 | 25 | 3.50 |
+| `scene-portraitv2.1` | `1536pro` | 30 | 10 | 5 | 45 | 6.30 |
+| `scene-portraitv2.0` | `1536pro` | 30 | 10 | 5 | 45 | 6.30 |
+| `scene-portraitv1.5` | `1536` | 20 | 10 | — | 30 | 4.20 |
+
+`generation_mode: "geometry"` costs the Geometry column only, and
+`pbr: false` drops the PBR column. Credits are deducted when the task is
+submitted and refunded if it fails; a request that fails validation is not
+charged. `estimate_cost()` converts with `HI3D_CNY_PER_USD` (default 7.2); that
+is a planning rate, not a billing rate. Hi3D's published limits are 50
+concurrent tasks per account and a 60-minute server-side generation timeout.
+
+Things to know before a paid run:
+
+- **One submission per asset.** The submit request is sent once and never
+  retried. Before sending it the tool writes `<output name>.hi3d-job.json`
+  next to the output. While that record shows a task that may still finish, or
+  a submit request whose answer never arrived, another `generate` for the same
+  `output_path` is refused. Collect the task with `task_action: "query"`, or
+  pass `allow_resubmit: true` to pay for a new one on purpose. A
+  `<output name>.hi3d-job.json.lock` file is held while a submission is in
+  flight so two runs cannot both pay; delete it only if a run was killed.
+  Token requests and queries are free; only rate limits, server errors, and
+  network failures are retried.
+- **Two ways to fail.** A failed task is either `data.state: "failed"` or
+  business code `50010001`; both stop the wait and Hi3D refunds the credits.
+  Business code `500` on a query is a server error, not a failed task, and the
+  tool keeps polling the same task.
+- **Download links last one hour.** `data.url` is fetched over HTTPS only,
+  without any Hi3D credential, with every redirect checked, and is never
+  returned, logged, or stored. If a download fails, `query` fetches a fresh
+  link at no further charge.
+- **Results are checked, not unpacked.** A GLB must be a complete binary glTF
+  2.0 file (magic, version, declared length, and a JSON chunk with an `asset`
+  entry). USDZ and 3MF must be zip packages; a web page or JSON error body is
+  never accepted as a model. The docs do not say how OBJ, FBX, or STL results are
+  delivered: a zip bundle is stored unopened as `<output>.<format>.zip` and
+  flagged with `data.bundled`. A file that fails its check is kept as
+  `<output>.<format>.unverified` so a paid result is not lost.
+- **No cancel.** The open platform documents no cancel endpoint; a submitted
+  task runs to the end.
+- **Cost is reported once.** `cost_usd` is set by the call that first sees the
+  task succeed through its job record, from the task's `credits_consumed` when
+  Hi3D returns it and from the price table otherwise. A `query` that
+  collects a task by `task_id` into an `output_path` with no job record
+  reports no cost and says so in `data.billing_note`; pass `file_format` on
+  such a query if the task was not a GLB. If a submit answer was lost and the
+  task turns up in the console, `query` with its `task_id` and the original
+  `output_path` completes the job record and reports the charge.
+- **Token lifetime is undocumented.** The tool fetches a token per call,
+  renews it after five minutes, and replaces it once if a query answers HTTP
+  401.
+- **Regional sites.** Keys, credits, and prices belong to one site. The
+  defaults and the price table are the China site's (`api.hitem3d.cn`,
+  `platform.hi3d.cn`). `HI3D_BASE_URL` (must be `https://`) points the tool at
+  another site such as `https://api.hitem3d.ai`; its model list and prices were
+  not checked, and `dry_run` then marks the estimate
+  `assumed_china_site_price`.
+
+Official references:
+[quickstart](https://docs.hi3d.cn/en/api/getting-started/quickstart),
+[get token](https://docs.hi3d.cn/en/api/api-reference/list/get-token),
+[create task](https://docs.hi3d.cn/en/api/api-reference/list/create-task),
+[query task](https://docs.hi3d.cn/en/api/api-reference/list/query-task),
+[error codes](https://docs.hi3d.cn/en/api/api-reference/errors),
+[pricing](https://docs.hi3d.cn/en/api/getting-started/pricing),
+[FAQ](https://docs.hi3d.cn/en/api/getting-started/faq).
 
 ---
 
@@ -1872,6 +2033,7 @@ These tools require only FFmpeg or Python packages — no GPU, no API key.
 | **Meshy** | `MESHY_API_KEY` | `meshy_3d` | Prepaid credits (5–30 per asset) |
 | **Kling Official** | `KLING_API_KEY` | `kling_official_video`, `kling_official_image`, `kling_tts`, `kling_avatar`, `kling_lip_sync` | Pay-as-you-go |
 | **Volcengine Ark** | `ARK_API_KEY` | `seedance_ark`, `seed3d_ark` | Pay-as-you-go (Seed3D: CNY 2.40 per generated file) |
+| **Hi3D (Hitem3D)** | `HI3D_ACCESS_KEY` + `HI3D_SECRET_KEY` | `hi3d_3d` | Prepaid credits (5–145 per asset; CNY 0.14 per credit on the China site) |
 | **Alibaba Model Studio (HappyWan)** | `DASHSCOPE_API_KEY` + `DASHSCOPE_WORKSPACE_ID` + `DASHSCOPE_REGION` | `happywan_dashscope_video` | Pay-as-you-go (CNY per second; cn-beijing tariff built in, other regions need `price_per_second_usd`) |
 | **MiniMax direct** | `MINIMAX_API_KEY` | `minimax_image`, `minimax_video` | Pay-as-you-go |
 | **Pika** | `PIKA_API_KEY` | `pika_video` | Prepaid, per output second ($0.01–0.08/s) |

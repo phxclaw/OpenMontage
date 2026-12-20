@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "openmontage/tools/hi3d_3d",
+  "title": "Hi3D Image-to-3D Input",
+  "type": "object",
+  "properties": {
+    "task_action": {"type": "string", "enum": ["generate", "query"]},
+    "image_path": {"type": "string"},
+    "view_image_paths": {
+      "type": "object",
+      "properties": {
+        "front": {"type": "string"},
+        "back": {"type": "string"},
+        "left": {"type": "string"},
+        "right": {"type": "string"}
+      },
+      "required": ["front"],
+      "additionalProperties": false
+    },
+    "output_path": {"type": "string"},
+    "model": {
+      "type": "string",
+      "enum": [
+        "hi3dv3.0", "hitem3dv2.1", "hitem3dv2.0", "hitem3dv1.5",
+        "scene-portraitv2.1", "scene-portraitv2.0", "scene-portraitv1.5"
+      ]
+    },
+    "resolution": {
+      "type": "string",
+      "enum": [
+        "2048quality", "2048master", "2048flash", "1536fast", "1536pro", "1536", "512", "1024", "1536profast"
+      ]
+    },
+    "generation_mode": {"type": "string", "enum": ["geometry_and_texture", "geometry"]},
+    "pbr": {"type": "boolean"},
+    "remove_background": {"type": "boolean"},
+    "delight_strength": {"type": "number", "minimum": 0, "maximum": 1},
+    "face_count": {"type": "integer", "minimum": 100000, "maximum": 5000000},
+    "file_format": {"type": "string", "enum": ["glb", "obj", "stl", "fbx", "usdz", "3mf"]},
+    "task_id": {"type": "string"},
+    "wait": {"type": "boolean"},
+    "poll_interval_seconds": {"type": "number", "minimum": 5, "maximum": 60},
+    "timeout_seconds": {"type": "number", "minimum": 30, "maximum": 3600},
+    "overwrite": {"type": "boolean"},
+    "allow_resubmit": {"type": "boolean"},
+    "dry_run": {"type": "boolean"}
+  },
+  "additionalProperties": false
+}
