@@ -5,9 +5,10 @@ import {
   getJSON, mediaURL, subscribe, thumbURL, waveBars,
 } from "/ui/lib.js";
 
-const rawProjectPath = location.pathname.split("/p/")[1] || "";
+// The id is everything after the leading "/p/" — a root-relative path that
+// may itself contain slashes (and, in principle, a "/p/" segment).
+const rawProjectPath = location.pathname.replace(/^\/p\//, "").replace(/\/+$/, "");
 const projectId = decodeURIComponent(rawProjectPath);
-const encodedProjectId = encodeURIComponent(projectId);
 const app = document.getElementById("app");
 const modal = document.getElementById("modal");
 const player = document.getElementById("player");
@@ -98,6 +99,7 @@ function renderSlate(s) {
         title: s.series ? `Back to series ${s.series}` : "Back to library",
       }, s.series ? `Backlot / ${s.series}` : "Backlot"),
       el("h1", {}, s.title),
+      s.parent_path ? el("div", { class: "proj-path", title: "Path under the projects root" }, s.relative_path) : null,
     ),
     ...chips,
     el("div", { class: "spacer" }),
