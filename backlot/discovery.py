@@ -22,6 +22,11 @@ Recognition is marker-based:
   (``artifacts/``, ``assets/``, ``snapshots/`` or a video file) and no project
   beneath it, as the flat layout always allowed.
 
+``find_owner`` answers the reverse question — which project owns this path —
+by the same rules, reading only the folders along that path. Tool-event
+attribution (``lib/events.py``) uses it, so a tool call is logged to exactly
+the project the board shows for its files.
+
 Everything here is read-only. Symlinked directories are never followed, so a
 link cannot pull a directory from outside the root into the library.
 """
@@ -264,3 +269,100 @@ def resolve_project(
     if kind != KIND_STANDARD and _walk(current, parts, facts, patterns):
         return None  # wraps a real project further down (deepest wins)
     return ProjectRef(project_id, current, kind)
+
+
+def _contains_project(
+    directory: Path,
+    depth: int,
+    facts: _DirFacts,
+    patterns: tuple[str, ...],
+) -> bool:
+    """True when a project lies strictly beneath ``directory``.
+
+    The same verdict as ``bool(_walk(...))``, but it stops at the first
+    project: a category is recognised by one of its projects, not all of them.
+    ``depth`` is how many folders ``directory`` is below the root.
+    """
+    unmarked: list[tuple[Path, _DirFacts]] = []
+    for name in facts.subdirs:
+        if is_excluded_dir_name(name, patterns):
+            continue
+        child = directory / name
+        child_facts = _inspect(child)
+        if child_facts is None:
+            continue
+        if _own_kind(child_facts, depth + 1) is not None:
+            return True  # the child itself, or whatever it wraps
+        unmarked.append((child, child_facts))
+    return any(
+        _contains_project(child, depth + 1, child_facts, patterns)
+        for child, child_facts in unmarked
+    )
+
+
+def contains_project(
+    directory: Path,
+    exclude_patterns: Optional[Iterable[str]] = None,
+) -> bool:
+    """True when a folder below the root has a project somewhere inside it.
+
+    For a folder that is itself beneath the root (a category, a wrapper, a
+    candidate workspace) — not for the root. Reads the folder's subtree only
+    until the first project turns up.
+    """
+    patterns = extra_exclude_patterns() if exclude_patterns is None else tuple(exclude_patterns)
+    directory = Path(directory)
+    facts = _inspect(directory)
+    if facts is None:
+        return False
+    return _contains_project(directory, 1, facts, patterns)
+
+
+def find_owner(
+    root: Path,
+    parts: Iterable[str],
+    exclude_patterns: Optional[Iterable[str]] = None,
+) -> Optional[ProjectRef]:
+    """The project that owns the root-relative path ``parts``, or None.
+
+    ``parts`` may name anything under the root: a project directory, a file
+    deep inside one, a path that does not exist yet. The answer follows the
+    discovery rules exactly — the first strong marker on the way down owns
+    the path, otherwise the deepest weakly marked (or top-level legacy) folder
+    does, unless that folder wraps a project — so a category, a delivery
+    wrapper or a material library never owns anything.
+
+    This is a lookup, not a scan: it reads the directories along the path and,
+    for a candidate that is not a standard workspace, that candidate's own
+    subtree until a first project is found. The path is taken as written
+    (symlinks are not followed), so resolve it first if it must not leave the
+    root.
+    """
+    patterns = extra_exclude_patterns() if exclude_patterns is None else tuple(exclude_patterns)
+    current = Path(root)
+    walked: tuple[str, ...] = ()
+    candidate: Optional[tuple[ProjectRef, _DirFacts, int]] = None
+    for part in parts:
+        if is_excluded_dir_name(part, patterns):
+            break  # a working folder: nothing below it is a project
+        current = current / part
+        try:
+            if current.is_symlink() or not current.is_dir():
+                break
+        except OSError:
+            break
+        facts = _inspect(current)
+        if facts is None:
+            break
+        walked = walked + (part,)
+        kind = _own_kind(facts, len(walked))
+        if kind == KIND_STANDARD:
+            return ProjectRef("/".join(walked), current, kind)
+        if kind is not None:
+            candidate = (ProjectRef("/".join(walked), current, kind), facts, len(walked))
+    if candidate is None:
+        return None
+    ref, ref_facts, depth = candidate
+    if _contains_project(ref.path, depth, ref_facts, patterns):
+        return None  # wraps a real project further down (deepest wins)
+    return ref
