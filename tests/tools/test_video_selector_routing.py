@@ -366,3 +366,68 @@ def test_explicit_operation_is_never_overridden(rankings):
 
 def test_no_image_keeps_text_to_video():
     assert "image_selector" in VideoSelector().fallback_tools_for({"prompt": "x"})
+
+
+# ---------------------------------------------------------------------------
+# An exact Ark model ID routes to seedance_ark and is priced as that model,
+# even when the process-level ARK_SEEDANCE_MODEL default names another one.
+# ---------------------------------------------------------------------------
+
+def test_exact_ark_flash_model_routes_and_prices_past_process_default(
+    rankings, monkeypatch
+):
+    from tools.video.seedance_ark import SeedanceArkVideo
+
+    ark = SeedanceArkVideo()
+    flash = ark.MODEL_IDS["2.5-flash"]
+    monkeypatch.setenv("ARK_API_KEY", "fake-ark-key")
+    monkeypatch.setenv("ARK_CNY_PER_USD", "7.2")
+    monkeypatch.setenv("ARK_SEEDANCE_MODEL", ark.MODEL_IDS["mini"])
+    monkeypatch.setattr(
+        "requests.get", lambda *a, **kw: pytest.fail("unexpected GET")
+    )
+    submitted: dict[str, Any] = {}
+
+    class _Created:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, str]:
+            return {"id": "task-25-flash"}
+
+    def fake_post(url, *, json, **kwargs):  # noqa: ANN001
+        submitted.update(json)
+        return _Created()
+
+    monkeypatch.setattr("requests.post", fake_post)
+    other = _StubTool("other_video", "other")
+    rankings.extend(
+        [
+            _ScoreStub(other.name, other.provider, 0.99),
+            _ScoreStub(ark.name, ark.provider, 0.50),
+        ]
+    )
+    selector = VideoSelector()
+    selector._providers = lambda: [other, ark]  # type: ignore[assignment]
+    inputs = {
+        "prompt": "x",
+        "model": flash,
+        "model_variant": "2.5-flash",
+        "resolution": "480p",
+        "duration": 5,
+        "task_action": "create",
+    }
+
+    assert selector._filter_candidates(inputs, [other, ark]) == [ark]
+    # 5 s of 480p 16:9 at 46 CNY per million tokens, not the Mini rate of 23.
+    assert selector.estimate_cost(inputs) == round(48038 * 46 / 1e6 / 7.2, 4)
+
+    result = selector.execute(inputs)
+
+    assert result.success, result.error
+    assert other.last_execute_inputs is None
+    assert submitted["model"] == flash
+    assert result.data["selected_tool"] == "seedance_ark"
+    assert result.model == flash

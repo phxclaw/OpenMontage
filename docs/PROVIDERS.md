@@ -293,6 +293,7 @@ ARK_CNY_PER_USD=7.2
 | 2.6 | `doubao-seedance-2-6-261215` | 720p, 1080p, or 4K; 4–30 seconds |
 | 2.6-flash | `doubao-seedance-2-6-flash-261215` | 720p or 1080p; 4–30 seconds |
 | 2.5 | `doubao-seedance-2-5-260628` | 480p or 720p; 4–30 seconds |
+| 2.5-flash | `doubao-seedance-2-5-flash-261115` | 480p or 720p; 4–30 seconds |
 | Standard | `doubao-seedance-2-0-260128` | 480p, 720p, 1080p, or 4K |
 | Fast | `doubao-seedance-2-0-fast-260128` | 480p or 720p |
 | Mini | `doubao-seedance-2-0-mini-260615` | 480p or 720p |
@@ -342,6 +343,47 @@ a price does not enable additional output resolutions. A 15-second 720p 9:16
 clip without video input is estimated at 22.68 CNY. Actual cost uses returned
 `usage.completion_tokens`; reference-video minimum token charges can affect estimates.
 An explicit `custom_price_cny_per_million_tokens` remains available for negotiated 2.5 pricing.
+
+Seedance 2.5 Flash (`doubao-seedance-2-5-flash-261115`) covers text-to-video,
+first/last-frame image-to-video, and reference-to-video at 480p or 720p, 24 fps,
+for 4–30 seconds (or `-1`/`auto`). It accepts up to 10 image, 5 video, and 5 audio
+references; the videos together and the audio clips together may each total 30
+seconds, and audio needs an image or video alongside it. Built-in pricing
+(recorded 2026-12-21 from Ark's
+[pricing page](https://ark.volcengine.com/docs/model-pricing#sd25_price))
+is 46 CNY per million completion tokens without video input and 28 with video
+input, the same at both resolutions. A reference video of unknown length is
+budgeted at 30 seconds; pass `reference_video_durations` for a tighter estimate.
+
+Flash 480p is 854×480 at 16:9 and 480×854 at 9:16 (per Ark's
+[resolution table](https://docs.volcengine.com/docs/ark/seedance-2-5-and-2-6)),
+not the 864×496 used by Seedance 2.0, so its estimates are computed from those
+sizes; the total token count is rounded once (5 seconds = 48,038 tokens). The
+estimates reproduce Ark's 5-second 16:9 examples:
+
+| 5 s, 16:9 | 480p | 720p |
+| --- | --- | --- |
+| No video input | 2.21 CNY | 4.97 CNY |
+| Video input, 2–4 s up to 30 s | 2.42–9.42 CNY | 5.44–21.17 CNY |
+
+As in that example, a 2–4 second video input is estimated as 4 seconds for a
+5-second 16:9 output only; other durations and ratios use the stated input length.
+
+`ARK_SEEDANCE_MODEL` is a process-level override: it replaces the model for every
+request that does not pass an exact `model`, whatever `model_variant` says. To
+keep a Flash request from being submitted and priced as that other model,
+`model_variant: "2.5-flash"` is rejected before submission when
+`ARK_SEEDANCE_MODEL` is set to anything other than the Flash model ID. Select
+Flash reliably in either of two ways:
+
+- per request: pass `model: "doubao-seedance-2-5-flash-261115"`, which takes
+  precedence over `ARK_SEEDANCE_MODEL` (through `video_selector` it also routes
+  the request to `seedance_ark` only);
+- per process: set `ARK_SEEDANCE_MODEL=doubao-seedance-2-5-flash-261115`, or
+  leave it unset and pass `model_variant: "2.5-flash"`.
+
+Run `dry_run` first and check its `model` field before any paid create. Other
+variants keep the existing precedence, and the default route is unchanged.
 
 Local reference videos are intentionally rejected because the public API does not document video Data URI support. Use a provider-accessible HTTPS URL or an Ark asset reference instead.
 

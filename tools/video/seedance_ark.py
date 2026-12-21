@@ -40,7 +40,7 @@ class SeedanceArkVideo(BaseTool):
     """Generate Seedance 2.0/2.5/2.6 video through Volcengine Ark's official REST API."""
 
     name = "seedance_ark"
-    version = "0.3.0"
+    version = "0.4.0"
     tier = ToolTier.GENERATE
     capability = "video_generation"
     provider = "ark"
@@ -51,11 +51,20 @@ class SeedanceArkVideo(BaseTool):
 
     BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
     SEEDANCE_26 = frozenset({"2.6", "2.6-flash"})
-    LONG_OUTPUT = SEEDANCE_26 | {"2.5"}
+    SEEDANCE_25_FLASH = "2.5-flash"
+    LONG_OUTPUT = SEEDANCE_26 | {"2.5", SEEDANCE_25_FLASH}
+    # Variants whose reference videos may total 30 seconds; an input of
+    # unknown length is budgeted at that full allowance.
+    LONG_VIDEO_INPUT = SEEDANCE_26 | {SEEDANCE_25_FLASH}
+    # Variants whose 5 s, 16:9 price example bills a 2-4 s video input as 4 s.
+    VIDEO_INPUT_FLOOR = SEEDANCE_26 | {SEEDANCE_25_FLASH}
+    LOW_RESOLUTION_ONLY = frozenset({"2.5", SEEDANCE_25_FLASH, "fast", "mini"})
+    CUSTOM_PRICE_VARIANTS = SEEDANCE_26 | {"2.5", SEEDANCE_25_FLASH}
     MODEL_IDS = {
         "2.6": "doubao-seedance-2-6-261215",
         "2.6-flash": "doubao-seedance-2-6-flash-261215",
         "2.5": "doubao-seedance-2-5-260628",
+        "2.5-flash": "doubao-seedance-2-5-flash-261115",
         "standard": "doubao-seedance-2-0-260128",
         "fast": "doubao-seedance-2-0-fast-260128",
         "mini": "doubao-seedance-2-0-mini-260615",
@@ -79,6 +88,14 @@ class SeedanceArkVideo(BaseTool):
     MAX_IMAGE_BYTES = 30 * 1024 * 1024
     MAX_AUDIO_BYTES = 15 * 1024 * 1024
     MAX_REQUEST_BYTES = 64 * 1024 * 1024
+    # reference_to_video caps: images, videos, audio clips, total audio seconds.
+    # 2.6 Flash keeps the conservative default until Ark documents its limits.
+    DEFAULT_REFERENCE_LIMITS = (9, 3, 3, 15)
+    REFERENCE_LIMITS = {
+        "2.6": (30, 10, 10, 30),
+        "2.5": (30, 10, 10, 30),
+        "2.5-flash": (10, 5, 5, 30),
+    }
 
     # Official on-demand prices, CNY per million completion tokens.
     # Verified 2026-12-19: https://ark.volcengine.com/docs/model-pricing
@@ -94,6 +111,12 @@ class SeedanceArkVideo(BaseTool):
         "2.5": {
             "without_video": {"480p": 70.0, "720p": 70.0, "1080p": 77.0, "4k": 31.0},
             "with_video": {"480p": 42.0, "720p": 42.0, "1080p": 46.0, "4k": 19.0},
+        },
+        # Seedance 2.5 Flash, recorded 2026-12-21:
+        # https://ark.volcengine.com/docs/model-pricing#sd25_price
+        "2.5-flash": {
+            "without_video": {"480p": 46.0, "720p": 46.0},
+            "with_video": {"480p": 28.0, "720p": 28.0},
         },
         "standard": {
             "without_video": {
@@ -152,6 +175,14 @@ class SeedanceArkVideo(BaseTool):
             "21:9": (4398, 1886),
         },
     }
+    # Per-variant pixel sizes that differ from the shared table above.
+    # 2.5 Flash 480p, from Ark's Seedance 2.5/2.6 resolution table:
+    # https://docs.volcengine.com/docs/ark/seedance-2-5-and-2-6
+    VARIANT_OUTPUT_DIMENSIONS = {
+        SEEDANCE_25_FLASH: {
+            "480p": {"16:9": (854, 480), "9:16": (480, 854)},
+        },
+    }
 
     dependencies = ["env:ARK_API_KEY"]
     install_instructions = (
@@ -187,6 +218,7 @@ class SeedanceArkVideo(BaseTool):
     best_for = [
         "direct Volcengine Ark Seedance 2.0, 2.5 and 2.6 generation without a gateway",
         "multimodal reference video with native synchronized audio",
+        "Seedance 2.5 Flash 480p/720p clips up to 30 seconds",
         "Seedance 2.6 up to 4K or 2.6 Flash up to 1080p",
     ]
     not_good_for = [
@@ -223,20 +255,24 @@ class SeedanceArkVideo(BaseTool):
                 "type": "string",
                 "description": (
                     "Optional Ark Model ID or Endpoint ID. Overrides "
-                    "ARK_SEEDANCE_MODEL and model_variant."
+                    "ARK_SEEDANCE_MODEL and model_variant; pass the exact ID "
+                    "to choose a model when ARK_SEEDANCE_MODEL names another."
                 ),
             },
             "custom_price_cny_per_million_tokens": {
                 "type": "number",
                 "exclusiveMinimum": 0,
                 "description": (
-                    "Optional rate override for 2.5 and 2.6. "
+                    "Optional rate override for 2.5, 2.5-flash and 2.6. "
                     "Required for a custom Endpoint or unknown future model "
                     "so budget checks never treat unknown pricing as free."
                 ),
             },
             "duration": {
-                "description": "Integer seconds 4-30 (2.5/2.6) or 4-15 (2.0), or -1/'auto'.",
+                "description": (
+                    "Integer seconds 4-30 (2.5/2.5-flash/2.6) or 4-15 (2.0), "
+                    "or -1/'auto'."
+                ),
                 "default": 5,
             },
             "aspect_ratio": {
@@ -255,7 +291,10 @@ class SeedanceArkVideo(BaseTool):
             "resolution": {
                 "type": "string",
                 "enum": ["480p", "720p", "1080p", "4k"],
-                "description": "2.6: 720p, 1080p or 4k; 2.6-flash: 720p or 1080p.",
+                "description": (
+                    "2.6: 720p, 1080p or 4k; 2.6-flash: 720p or 1080p; "
+                    "2.5, 2.5-flash, fast and mini: 480p or 720p."
+                ),
                 "default": "720p",
             },
             "generate_audio": {"type": "boolean", "default": True},
@@ -418,6 +457,14 @@ class SeedanceArkVideo(BaseTool):
                 )
         return resolution
 
+    def _output_dimensions(
+        self, variant: str | None, resolution: str, ratio: str
+    ) -> tuple[int, int]:
+        """Return the billed (width, height) for a variant, resolution and ratio."""
+        overrides = self.VARIANT_OUTPUT_DIMENSIONS.get(variant or "", {})
+        specific = overrides.get(resolution, {}).get(ratio)
+        return specific or self.OUTPUT_DIMENSIONS[resolution][ratio]
+
     def estimate_token_usage(self, inputs: dict[str, Any]) -> int:
         """Estimate billable completion tokens using Ark's published formula."""
         _, variant = self._resolve_model(inputs)
@@ -433,7 +480,7 @@ class SeedanceArkVideo(BaseTool):
         # A video reference changes both the token formula and the price tier.
         # Use the full input allowance when metadata is missing.
         if video_refs and len(video_durations) != len(video_refs):
-            input_video_seconds = 30.0 if variant in self.SEEDANCE_26 else 15.0
+            input_video_seconds = 30.0 if variant in self.LONG_VIDEO_INPUT else 15.0
         else:
             input_video_seconds = sum(float(value) for value in video_durations)
         resolution = self._resolution(inputs, variant)
@@ -446,13 +493,19 @@ class SeedanceArkVideo(BaseTool):
                     raise ValueError(
                         "minimum_billable_tokens must be a positive integer"
                     )
-            # Ark's 5 s, 16:9 price example bills 2–4 s inputs as 4 s.
-            # Do not extrapolate this floor to other durations or ratios.
-            if output_seconds == 5 and ratio == "16:9":
-                input_video_seconds = max(input_video_seconds, 4.0)
+        # Ark's 5 s, 16:9 price example bills 2–4 s inputs as 4 s.
+        # Do not extrapolate this floor to other durations or ratios.
+        if (
+            video_refs
+            and variant in self.VIDEO_INPUT_FLOOR
+            and output_seconds == 5
+            and ratio == "16:9"
+        ):
+            input_video_seconds = max(input_video_seconds, 4.0)
         if ratio == "adaptive":
             ratio = "16:9"
-        width, height = self.OUTPUT_DIMENSIONS[resolution][ratio]
+        width, height = self._output_dimensions(variant, resolution, ratio)
+        # Round once, on the total, so half-token sizes are not lost per second.
         tokens = round(
             (input_video_seconds + output_seconds) * width * height * 24 / 1024
         )
@@ -467,7 +520,7 @@ class SeedanceArkVideo(BaseTool):
         query: bool = False,
     ) -> float | None:
         custom = "custom_price_cny_per_million_tokens" in inputs
-        if custom and (variant is None or variant in {"2.5", "2.6", "2.6-flash"}):
+        if custom and (variant is None or variant in self.CUSTOM_PRICE_VARIANTS):
             return self._get_custom_price(inputs)
         if variant is None:
             return None
@@ -589,8 +642,8 @@ class SeedanceArkVideo(BaseTool):
                             "tokens may apply. For 2.6 video input outside the "
                             "5s 16:9 example, supply minimum_billable_tokens from "
                             "Ark's table or the estimate may be low. Missing "
-                            "reference-video duration "
-                            "uses 30 seconds for 2.6 and 15 seconds otherwise."
+                            "reference-video duration uses 30 seconds for "
+                            "2.6 and 2.5-flash and 15 seconds otherwise."
                         ),
                         "cost_estimate_status": (
                             "unknown_custom_model"
@@ -775,7 +828,7 @@ class SeedanceArkVideo(BaseTool):
 
         model, variant = self._resolve_model(inputs)
         resolution = self._resolution(inputs, variant)
-        if variant in {"2.5", "fast", "mini"} and resolution not in {
+        if variant in self.LOW_RESOLUTION_ONLY and resolution not in {
             "480p",
             "720p",
         }:
@@ -852,12 +905,9 @@ class SeedanceArkVideo(BaseTool):
                 image_refs.append(inputs["reference_image_url"])
             if inputs.get("reference_image_path"):
                 image_refs.append(inputs["reference_image_path"])
-            # Keep the adapter's conservative reference-count caps for Flash
-            # until Ark documents its own limits.
-            expanded_refs = variant in {"2.5", "2.6"}
-            max_images = 30 if expanded_refs else 9
-            max_videos = max_audios = 10 if expanded_refs else 3
-            max_audio_seconds = 30 if expanded_refs else 15
+            max_images, max_videos, max_audios, max_audio_seconds = (
+                self.REFERENCE_LIMITS.get(variant, self.DEFAULT_REFERENCE_LIMITS)
+            )
             max_video_seconds = 30 if variant in self.LONG_OUTPUT else 15
             if len(image_refs) > max_images:
                 raise ValueError(
@@ -999,11 +1049,24 @@ class SeedanceArkVideo(BaseTool):
             raise ValueError(
                 f"model_variant must be one of: {', '.join(self.MODEL_IDS)}"
             )
-        model = str(
-            inputs.get("model")
-            or os.environ.get("ARK_SEEDANCE_MODEL")
-            or self.MODEL_IDS[variant]
-        )
+        explicit_model = inputs.get("model")
+        env_model = os.environ.get("ARK_SEEDANCE_MODEL")
+        flash_model = self.MODEL_IDS[self.SEEDANCE_25_FLASH]
+        # ARK_SEEDANCE_MODEL is a process-level override that outranks
+        # model_variant. Refuse rather than submit and price another model
+        # when the caller asked for 2.5 Flash.
+        if (
+            variant == self.SEEDANCE_25_FLASH
+            and not explicit_model
+            and env_model
+            and env_model != flash_model
+        ):
+            raise ValueError(
+                "model_variant '2.5-flash' conflicts with the process-level "
+                f"ARK_SEEDANCE_MODEL override; pass model='{flash_model}' to "
+                "select 2.5 Flash for this request, or unset ARK_SEEDANCE_MODEL"
+            )
+        model = str(explicit_model or env_model or self.MODEL_IDS[variant])
         if not model or any(char.isspace() for char in model):
             raise ValueError("model must be a non-empty Ark Model/Endpoint ID")
         for known_variant, known_model in self.MODEL_IDS.items():

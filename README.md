@@ -499,7 +499,7 @@ Each tool declares which Layer 3 skills it relies on. The agent reads Layer 1 to
 | **Kling (fal.ai)** | Cloud API | High quality, fast via fal.ai gateway |
 | **Kling Official** | Cloud API | Official direct API with separate `kling_official` provider |
 | **Atlas Cloud** | Cloud API | Unified gateway for Seedance, MiniMax, Hunyuan, and other multimodal models |
-| **Seedance 2.6 / 2.6 Flash / 2.5 / 2.0 (Volcengine Ark)** | Cloud API | Official direct API with separate `seedance_ark` provider |
+| **Seedance 2.6 / 2.6 Flash / 2.5 / 2.5 Flash / 2.0 (Volcengine Ark)** | Cloud API | Official direct API with separate `seedance_ark` provider |
 | **Seedance 2.5 / 2.0** | Cloud API | Text, image, and reference-driven video workflows through supported gateways |
 | **Gemini Omni Flash** | Cloud API | Conversational multimodal video generation and editing |
 | **Runway Gen-4** | Cloud API | Cinematic quality, Gen-3 Alpha Turbo / Gen-4 Turbo / Gen-4 Aleph |
