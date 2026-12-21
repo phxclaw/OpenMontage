@@ -1,4 +1,4 @@
-import { el, fmtAgo, getJSON, subscribe, thumbURL } from "/ui/lib.js";
+import { boardURL, el, fmtAgo, getJSON, subscribe, thumbURL } from "/ui/lib.js";
 
 const grid = document.getElementById("grid");
 const THEME_KEY = "backlot.theme";
@@ -63,10 +63,13 @@ function card(p) {
   );
 
   const staticSuffix = new URLSearchParams(location.search).has("static") ? "?static=1" : "";
-  return el("a", { class: `lib-card${p.live ? " live-card" : ""}`, href: `/p/${p.project_id}${staticSuffix}`, style: "text-decoration:none;color:inherit" },
+  return el("a", { class: `lib-card${p.live ? " live-card" : ""}`, href: `${boardURL(p.project_id)}${staticSuffix}`, title: p.relative_path || p.project_id, style: "text-decoration:none;color:inherit" },
     poster,
     el("div", { class: "lib-body" },
-      el("h3", {}, (p.title || p.project_id).toUpperCase()),
+      el("h3", {}, (p.title || p.name || p.project_id).toUpperCase()),
+      // Nested projects show where they live — the only thing that tells two
+      // same-named projects in different folders apart.
+      p.parent_path ? el("div", { class: "lb-path", title: p.relative_path }, p.relative_path) : null,
       meta,
       p.stage_states.length ? miniRail(p.stage_states) : null,
     ),

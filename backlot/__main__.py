@@ -1,6 +1,7 @@
 """Backlot CLI.
 
     python -m backlot open [project-id]   # start server if needed, open browser
+                                          # (project-id may be a nested path: 类型/项目)
     python -m backlot serve [--port N]    # run the server in the foreground
 
 ``open`` is idempotent and non-fatal by design: agents call it at pipeline
@@ -16,6 +17,7 @@ import sys
 import time
 import urllib.request
 import webbrowser
+from urllib.parse import quote
 
 from backlot import DEFAULT_PORT
 
@@ -70,7 +72,8 @@ def cmd_open(project_id: str | None) -> int:
             return 1
     url = f"http://127.0.0.1:{port}/"
     if project_id:
-        url = f"http://127.0.0.1:{port}/p/{project_id}"
+        # Ids are root-relative paths ("类型/项目"): keep the separators, escape the rest.
+        url = f"http://127.0.0.1:{port}/p/{quote(project_id.strip('/'), safe='/')}"
     try:
         webbrowser.open(url)
     except Exception:

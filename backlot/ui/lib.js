@@ -53,13 +53,23 @@ export function fmtClock(iso) {
   }
 }
 
+// Project ids are root-relative paths ("类型/系列/项目"): escape each segment,
+// keep the separators, so nested projects get readable, routable URLs.
+export function encodePath(path) {
+  return String(path).split("/").map(encodeURIComponent).join("/");
+}
+
+export function boardURL(projectId) {
+  return `/p/${encodePath(projectId)}`;
+}
+
 export function mediaURL(projectId, relPath) {
-  return `/media/${encodeURIComponent(projectId)}/${relPath.split("/").map(encodeURIComponent).join("/")}`;
+  return `/media/${encodePath(projectId)}/${encodePath(relPath)}`;
 }
 
 // Downscaled cached JPEG for images (full media only in players/lightbox).
 export function thumbURL(projectId, relPath, w = 640) {
-  return `/thumb/${encodeURIComponent(projectId)}/${relPath.split("/").map(encodeURIComponent).join("/")}?w=${w}`;
+  return `/thumb/${encodePath(projectId)}/${encodePath(relPath)}?w=${w}`;
 }
 
 // Subscribe to a server-sent change feed; call onChange (debounced) per burst.

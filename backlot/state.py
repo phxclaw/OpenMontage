@@ -13,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
+from backlot.discovery import ProjectRef, discover_projects
 from lib.events import read_events
 from lib.paths import PROJECTS_DIR, REPO_ROOT  # single source of truth (env-overridable)
 
@@ -289,6 +290,9 @@ def _resolve_asset_path(project_dir: Path, raw_path: str) -> Optional[Path]:
         parts = p.parts
         if len(parts) > 2 and parts[0] == "projects":
             candidates.append(project_dir.parent / Path(*parts[1:]))
+            # ...or the project now lives deeper / under another folder name
+            # ("projects/<old-id>/x" inside "<type>/<project>/<workspace>").
+            candidates.append(project_dir / Path(*parts[2:]))
     for c in candidates:
         try:
             if c.is_file():
@@ -596,10 +600,32 @@ def _last_activity(project_dir: Path) -> float:
 # Public API
 # ---------------------------------------------------------------------------
 
-def load_board_state(project_dir: Path) -> dict[str, Any]:
-    """Full BoardState for one project. Never raises."""
+def _identity(project_dir: Path, project_id: Optional[str]) -> dict[str, Any]:
+    """Stable id + the path labels the UI uses to tell same-named projects apart.
+
+    ``project_id`` is the project's POSIX path relative to the projects root
+    (``类型/系列/项目``); a project directly under the root keeps its bare
+    folder name, exactly as before recursive discovery existed.
+    """
+    resolved_id = project_id or project_dir.name
+    parent, _, _name = resolved_id.rpartition("/")
+    return {
+        "project_id": resolved_id,
+        "name": project_dir.name,
+        "relative_path": resolved_id,
+        "parent_path": parent or None,
+    }
+
+
+def load_board_state(project_dir: Path, project_id: Optional[str] = None) -> dict[str, Any]:
+    """Full BoardState for one project. Never raises.
+
+    ``project_id`` is the root-relative id from discovery; when omitted the
+    folder name is used (direct callers, top-level projects).
+    """
     project_dir = Path(project_dir)
-    project_id = project_dir.name
+    identity = _identity(project_dir, project_id)
+    project_name = identity["name"]
 
     marker = _read_json(project_dir / "project.json") or {}
     meta_json = _read_json(project_dir / "meta.json") or {}
@@ -649,8 +675,8 @@ def load_board_state(project_dir: Path) -> dict[str, Any]:
             stage_entry["stalled_minutes"] = int((now - last_activity) / 60)
 
     state: dict[str, Any] = {
-        "project_id": project_id,
-        "title": marker.get("title") or meta_json.get("name") or project_id.replace("-", " ").title(),
+        **identity,
+        "title": marker.get("title") or meta_json.get("name") or project_name.replace("-", " ").title(),
         "pipeline": pipeline_meta,
         "style_playbook": marker.get("style_playbook"),
         "series": _series_of(marker),
@@ -683,13 +709,16 @@ def series_from_disk(project_dir: Path) -> Optional[str]:
     return _series_of(_read_json(Path(project_dir) / "project.json") or {})
 
 
-def summarize_project(project_dir: Path) -> dict[str, Any]:
+def summarize_project(project_dir: Path, project_id: Optional[str] = None) -> dict[str, Any]:
     """Cheap library-card summary (no full artifact parse of big files)."""
-    state = load_board_state(project_dir)
+    state = load_board_state(project_dir, project_id)
     active = next((s for s in state["stages"] if s["status"] in ("in_progress", "awaiting_human")), None)
     done = [s for s in state["stages"] if s["status"] == "completed"]
     return {
         "project_id": state["project_id"],
+        "name": state["name"],
+        "relative_path": state["relative_path"],
+        "parent_path": state["parent_path"],
         "title": state["title"],
         "series": state["series"],
         "pipeline_type": state["pipeline"]["pipeline_type"],
@@ -709,34 +738,47 @@ def summarize_project(project_dir: Path) -> dict[str, Any]:
     }
 
 
+def _unreadable_summary(ref: ProjectRef) -> dict[str, Any]:
+    """Placeholder card for a project whose summary could not be derived."""
+    return {
+        **_identity(ref.path, ref.project_id),
+        "title": ref.name,
+        "series": series_from_disk(ref.path),
+        "pipeline_type": "unknown",
+        "has_pipeline_state": False,
+        "poster": None,
+        "live": False,
+        "last_activity": 0,
+        "active_stage": None,
+        "awaiting_human": False,
+        "stage_states": [],
+        "completed_count": 0,
+        "render_count": 0,
+        "scene_count": 0,
+        "error": "unreadable",
+    }
+
+
+def summarize_ref(ref: ProjectRef) -> dict[str, Any]:
+    """Library summary for a discovered project. Never raises."""
+    try:
+        return summarize_project(ref.path, ref.project_id)
+    except Exception:
+        return _unreadable_summary(ref)
+
+
+def sort_summaries(summaries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Library order: live first, then most recent activity."""
+    return sorted(summaries, key=lambda s: (not s["live"], -(s["last_activity"] or 0)))
+
+
 def list_projects(projects_dir: Optional[Path] = None) -> list[dict[str, Any]]:
-    """Library view: every project directory, live-first then recency."""
+    """Library view: every project under the root, at any depth.
+
+    Folders that only organise projects (categories, series, material
+    libraries) are not listed — see ``backlot.discovery`` for the rules.
+    """
     root = Path(projects_dir) if projects_dir else PROJECTS_DIR
     if not root.is_dir():
         return []
-    summaries = []
-    for entry in sorted(root.iterdir()):
-        if not entry.is_dir() or entry.name.startswith(("_", ".")):
-            continue
-        try:
-            summaries.append(summarize_project(entry))
-        except Exception:
-            summaries.append({
-                "project_id": entry.name,
-                "title": entry.name.replace("-", " ").title(),
-                "series": series_from_disk(entry),
-                "pipeline_type": "unknown",
-                "has_pipeline_state": False,
-                "poster": None,
-                "live": False,
-                "last_activity": 0,
-                "active_stage": None,
-                "awaiting_human": False,
-                "stage_states": [],
-                "completed_count": 0,
-                "render_count": 0,
-                "scene_count": 0,
-                "error": "unreadable",
-            })
-    summaries.sort(key=lambda s: (not s["live"], -(s["last_activity"] or 0)))
-    return summaries
+    return sort_summaries([summarize_ref(ref) for ref in discover_projects(root)])
