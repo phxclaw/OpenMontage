@@ -242,7 +242,11 @@ class VideoSelector(BaseTool):
             },
             "model": {
                 "type": "string",
-                "description": "Exact provider model id, e.g. an Atlas Cloud live model route.",
+                "description": (
+                    "Exact provider model id, e.g. an Atlas Cloud live model route. "
+                    "Routes only to a provider that lists it; for seedance_ark it "
+                    "also takes precedence over ARK_SEEDANCE_MODEL."
+                ),
             },
             "model_variant": {
                 "type": "string",

@@ -59,6 +59,7 @@ class TestContract:
             "2.6": "doubao-seedance-2-6-261215",
             "2.6-flash": "doubao-seedance-2-6-flash-261215",
             "2.5": "doubao-seedance-2-5-260628",
+            "2.5-flash": "doubao-seedance-2-5-flash-261115",
             "standard": "doubao-seedance-2-0-260128",
             "fast": "doubao-seedance-2-0-fast-260128",
             "mini": "doubao-seedance-2-0-mini-260615",
@@ -1053,3 +1054,369 @@ class TestSeedance26:
         }
         assert tool._build_payload(frame)["ratio"] == "adaptive"
         assert not tool.dry_run({**frame, "aspect_ratio": "16:9"})["valid"]
+
+
+class TestSeedance25Flash:
+    FLASH = "doubao-seedance-2-5-flash-261115"
+    # 24 fps completion tokens per second at 16:9: Flash 480p is 854x480
+    # (not the 864x496 of Seedance 2.0), 720p is 1280x720. The total is
+    # rounded once, after multiplying by the billed seconds.
+    TOKENS_PER_SECOND = {"480p": 854 * 480 * 24 / 1024, "720p": 21600}
+
+    @pytest.fixture(autouse=True)
+    def offline(self, monkeypatch):
+        monkeypatch.delenv("ARK_SEEDANCE_MODEL", raising=False)
+        monkeypatch.setenv("ARK_API_KEY", "fake-ark-key")
+        monkeypatch.setenv("ARK_CNY_PER_USD", "7.2")
+        monkeypatch.setattr(
+            "requests.post", lambda *a, **kw: pytest.fail("unexpected POST")
+        )
+        monkeypatch.setattr(
+            "requests.get", lambda *a, **kw: pytest.fail("unexpected GET")
+        )
+
+    @staticmethod
+    def _placeholder_image(path, color):
+        from PIL import Image
+
+        Image.new("RGB", (320, 320), color).save(path)
+        return str(path)
+
+    def test_discovery_and_create_submit_exact_model(self, monkeypatch):
+        tool = SeedanceArkVideo()
+        info = tool.get_info()
+        schema = info["input_schema"]["properties"]["model_variant"]
+        assert schema["default"] == "standard"
+        assert "2.5-flash" in schema["enum"]
+        assert info["model_catalog"][self.FLASH]["model_variant"] == "2.5-flash"
+        assert VideoSelector()._filter_candidates({"model": self.FLASH}, [tool]) == [
+            tool
+        ]
+        # Adding the variant must not move the default route.
+        assert (
+            tool._build_payload({"prompt": "x"})["model"] == tool.MODEL_IDS["standard"]
+        )
+
+        observed = {}
+
+        def post(url, *, json, **kwargs):
+            observed.update(json)
+            return _FakeResponse({"id": "task-25-flash"})
+
+        monkeypatch.setattr("requests.post", post)
+        params = {"prompt": "x", "model_variant": "2.5-flash", "duration": 30}
+        result = tool.execute({**params, "task_action": "create"})
+        assert result.success, result.error
+        assert result.model == self.FLASH
+        assert observed["model"] == self.FLASH
+        assert observed["duration"] == 30
+        assert observed["resolution"] == "720p"
+        assert result.cost_usd == tool.estimate_cost(params)
+
+    @pytest.mark.parametrize("resolution", ["480p", "720p"])
+    @pytest.mark.parametrize("duration", [4, 30, -1, "auto"])
+    def test_text_to_video_resolutions_and_durations(self, resolution, duration):
+        result = SeedanceArkVideo().dry_run(
+            {
+                "prompt": "x",
+                "model_variant": "2.5-flash",
+                "resolution": resolution,
+                "duration": duration,
+            }
+        )
+        assert result["valid"], result.get("error")
+        assert result["model"] == self.FLASH
+        seconds = 30 if duration in (-1, "auto") else duration
+        tokens = round(seconds * self.TOKENS_PER_SECOND[resolution])
+        assert result["duration"] == (-1 if duration == "auto" else duration)
+        assert result["estimated_tokens"] == tokens
+        assert result["estimated_cost_cny"] == round(tokens * 46 / 1e6, 4)
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"resolution": "1080p"},
+            {"resolution": "4k"},
+            {"duration": 3},
+            {"duration": 31},
+        ],
+    )
+    def test_invalid_before_post(self, overrides):
+        tool = SeedanceArkVideo()
+        inputs = {"prompt": "x", "model": self.FLASH, **overrides}
+        assert not tool.dry_run(inputs)["valid"]
+        assert not tool.execute(inputs).success
+
+    def test_image_to_video_first_and_last_frame(self):
+        payload = SeedanceArkVideo()._build_payload(
+            {
+                "prompt": "x",
+                "model_variant": "2.5-flash",
+                "operation": "image_to_video",
+                "reference_image_url": "https://example.com/first.png",
+                "end_image_url": "https://example.com/last.png",
+                "resolution": "480p",
+            }
+        )
+        assert payload["model"] == self.FLASH
+        assert [item.get("role") for item in payload["content"][1:]] == [
+            "first_frame",
+            "last_frame",
+        ]
+
+    def test_two_local_character_references_at_480p(self, tmp_path):
+        """Offline dry run: two local character sheets, 480p, no video input."""
+        paths = [
+            self._placeholder_image(tmp_path / "character_a.png", "red"),
+            self._placeholder_image(tmp_path / "character_b.png", "blue"),
+        ]
+        result = SeedanceArkVideo().dry_run(
+            {
+                "prompt": "Two characters wave at each other",
+                "model_variant": "2.5-flash",
+                "operation": "reference_to_video",
+                "reference_image_paths": paths,
+                "resolution": "480p",
+                "duration": 5,
+            }
+        )
+        assert result["valid"], result.get("error")
+        assert result["paid_submission"] is False
+        assert result["model"] == self.FLASH
+        assert result["resolution"] == "480p"
+        assert result["media_counts"] == {
+            "text": 1,
+            "image_url": 2,
+            "video_url": 0,
+            "audio_url": 0,
+        }
+        assert result["estimated_tokens"] == 48038
+        assert result["estimated_cost_cny"] == 2.2097
+        assert result["estimated_cost_usd"] == 0.3069
+        assert result["cost_estimate_status"] == "estimated"
+
+    def test_reference_count_limits(self):
+        tool = SeedanceArkVideo()
+
+        def run(**refs):
+            return tool.dry_run(
+                {
+                    "prompt": "x",
+                    "model_variant": "2.5-flash",
+                    "operation": "reference_to_video",
+                    **refs,
+                }
+            )
+
+        images = ["https://example.com/i.png"] * 10
+        videos = ["https://example.com/v.mp4"] * 5
+        audios = ["https://example.com/a.mp3"] * 5
+        full = run(
+            reference_image_urls=images,
+            reference_video_urls=videos,
+            reference_audio_urls=audios,
+            reference_video_durations=[6] * 5,
+            reference_audio_durations=[6] * 5,
+        )
+        assert full["valid"], full.get("error")
+        assert full["media_counts"] == {
+            "text": 1,
+            "image_url": 10,
+            "video_url": 5,
+            "audio_url": 5,
+        }
+        assert not run(reference_image_urls=images + images[:1])["valid"]
+        assert not run(reference_video_urls=videos + videos[:1])["valid"]
+        assert not run(
+            reference_image_urls=images[:1], reference_audio_urls=audios + audios[:1]
+        )["valid"]
+        # Each modality is capped at 30 seconds in total.
+        assert not run(
+            reference_video_urls=videos[:2], reference_video_durations=[20, 11]
+        )["valid"]
+        assert not run(
+            reference_image_urls=images[:1],
+            reference_audio_urls=audios[:2],
+            reference_audio_durations=[20, 11],
+        )["valid"]
+        # Like 2.5, audio needs an image or video alongside it.
+        assert not run(reference_audio_urls=audios[:1])["valid"]
+
+    @pytest.mark.parametrize("resolution", ["480p", "720p"])
+    def test_video_input_rate_and_actual_usage(self, resolution):
+        tool = SeedanceArkVideo()
+        tps = self.TOKENS_PER_SECOND[resolution]
+        params = {
+            "prompt": "x",
+            "model_variant": "2.5-flash",
+            "operation": "reference_to_video",
+            "resolution": resolution,
+            "reference_video_url": "https://example.com/v.mp4",
+            "reference_video_durations": [5],
+        }
+        assert tool.estimate_token_usage(params) == round(10 * tps)
+        assert tool.estimate_cost_cny(params) == round(round(10 * tps) * 28 / 1e6, 4)
+        # Unknown input length budgets the full 30-second allowance.
+        del params["reference_video_durations"]
+        assert tool.estimate_token_usage(params) == round(35 * tps)
+
+        task = {
+            "model": self.FLASH,
+            "resolution": resolution,
+            "usage": {"completion_tokens": 1_000_000},
+        }
+        assert tool._cost_from_task_cny(task, params) == 28
+        assert tool._cost_from_task_cny(task, {"model_variant": "2.5-flash"}) == 46
+        params["custom_price_cny_per_million_tokens"] = 10
+        assert tool._cost_from_task_cny(task, params) == 10
+
+    @pytest.mark.parametrize(
+        ("ratio", "tokens"),
+        [("16:9", 48038), ("9:16", 48038), ("adaptive", 48038)],
+    )
+    def test_480p_landscape_and_portrait_use_flash_dimensions(self, ratio, tokens):
+        """Ark's 2.5 Flash table: 480p is 854x480 at 16:9 and 480x854 at 9:16."""
+        tool = SeedanceArkVideo()
+        assert tool._output_dimensions("2.5-flash", "480p", "16:9") == (854, 480)
+        assert tool._output_dimensions("2.5-flash", "480p", "9:16") == (480, 854)
+        params = {
+            "prompt": "x",
+            "model_variant": "2.5-flash",
+            "resolution": "480p",
+            "aspect_ratio": ratio,
+        }
+        assert tool.estimate_token_usage(params) == tokens
+        assert tool.estimate_cost_cny(params) == 2.2097
+
+    @pytest.mark.parametrize("variant", ["2.5", "standard", "fast", "mini"])
+    @pytest.mark.parametrize("ratio", ["16:9", "9:16"])
+    def test_flash_dimensions_leave_other_480p_models_alone(self, variant, ratio):
+        tool = SeedanceArkVideo()
+        assert sorted(tool._output_dimensions(variant, "480p", ratio)) == [496, 864]
+        params = {
+            "prompt": "x",
+            "model_variant": variant,
+            "resolution": "480p",
+            "aspect_ratio": ratio,
+        }
+        assert tool.estimate_token_usage(params) == 50220
+
+    @pytest.mark.parametrize(
+        ("resolution", "without_video", "low", "high"),
+        [("480p", 2.21, 2.42, 9.42), ("720p", 4.97, 5.44, 21.17)],
+    )
+    def test_official_5s_landscape_price_examples(
+        self, resolution, without_video, low, high
+    ):
+        """Ark pricing page, 2.5 Flash, 16:9, 5 s output, CNY."""
+        tool = SeedanceArkVideo()
+        base = {
+            "prompt": "x",
+            "model_variant": "2.5-flash",
+            "resolution": resolution,
+            "duration": 5,
+        }
+        assert round(tool.estimate_cost_cny(base), 2) == without_video
+
+        def with_video(seconds):
+            return {
+                **base,
+                "operation": "reference_to_video",
+                "reference_video_url": "https://example.com/v.mp4",
+                "reference_video_durations": [seconds],
+            }
+
+        # 2-4 s inputs are billed as 4 s; the range tops out at 30 s.
+        for seconds in (2, 3, 4):
+            assert tool.estimate_token_usage(with_video(seconds)) == round(
+                9 * self.TOKENS_PER_SECOND[resolution]
+            )
+            assert round(tool.estimate_cost_cny(with_video(seconds)), 2) == low
+        assert round(tool.estimate_cost_cny(with_video(30)), 2) == high
+        assert tool.dry_run(with_video(2))["valid"]
+
+    def test_video_input_floor_is_limited_to_the_5s_landscape_example(self):
+        tool = SeedanceArkVideo()
+        tps = self.TOKENS_PER_SECOND["480p"]
+        params = {
+            "prompt": "x",
+            "model_variant": "2.5-flash",
+            "operation": "reference_to_video",
+            "resolution": "480p",
+            "reference_video_url": "https://example.com/v.mp4",
+            "reference_video_durations": [2],
+        }
+        assert tool.estimate_token_usage({**params, "duration": 6}) == round(8 * tps)
+        assert tool.estimate_token_usage(
+            {**params, "duration": 5, "aspect_ratio": "9:16"}
+        ) == round(7 * tps)
+        # minimum_billable_tokens stays a 2.6-only input.
+        assert tool.estimate_token_usage(
+            {**params, "duration": 6, "minimum_billable_tokens": 10**9}
+        ) == round(8 * tps)
+        # Older models with video input keep their unfloored estimate.
+        assert (
+            tool.estimate_token_usage({**params, "model_variant": "standard"})
+            == 7 * 10044
+        )
+
+    def test_query_prices_flash_task_under_other_process_default(self, monkeypatch):
+        tool = SeedanceArkVideo()
+        monkeypatch.setenv("ARK_SEEDANCE_MODEL", tool.MODEL_IDS["mini"])
+        task = {
+            "model": self.FLASH,
+            "resolution": "480p",
+            "usage": {"completion_tokens": 1_000_000},
+        }
+        monkeypatch.setattr("requests.get", lambda *a, **kw: _FakeResponse(task))
+        result = tool.execute({"task_action": "query", "task_id": "task-25-flash"})
+        assert result.success, result.error
+        assert result.cost_usd == round(46 / 7.2, 4)
+
+    @pytest.mark.parametrize("env_model", ["mini", "2.5", "ep-20261115000000-abcde"])
+    def test_process_default_never_replaces_requested_flash(
+        self, monkeypatch, env_model
+    ):
+        tool = SeedanceArkVideo()
+        env_value = tool.MODEL_IDS.get(env_model, env_model)
+        monkeypatch.setenv("ARK_SEEDANCE_MODEL", env_value)
+        params = {"prompt": "x", "model_variant": "2.5-flash", "resolution": "480p"}
+
+        # The variant alone is refused instead of being silently re-routed.
+        conflict = tool.dry_run(params)
+        assert not conflict["valid"]
+        assert "ARK_SEEDANCE_MODEL" in conflict["error"]
+        assert self.FLASH in conflict["error"]
+        assert not tool.execute({**params, "task_action": "create"}).success
+        with pytest.raises(ValueError, match="ARK_SEEDANCE_MODEL"):
+            tool.estimate_cost(params)
+
+        # The exact model ID is the reliable per-request selection.
+        explicit = tool.dry_run({**params, "model": self.FLASH})
+        assert explicit["valid"], explicit.get("error")
+        assert explicit["model"] == self.FLASH
+        assert explicit["estimated_cost_cny"] == 2.2097
+
+        observed = {}
+
+        def post(url, *, json, **kwargs):
+            observed.update(json)
+            return _FakeResponse({"id": "task-25-flash"})
+
+        monkeypatch.setattr("requests.post", post)
+        result = tool.execute({**params, "model": self.FLASH, "task_action": "create"})
+        assert result.success, result.error
+        assert observed["model"] == self.FLASH
+
+        # Requests that do not ask for Flash keep the existing override.
+        assert tool._resolve_model({})[0] == env_value
+        assert tool._resolve_model({"model_variant": "fast"})[0] == env_value
+
+    def test_matching_process_default_is_accepted(self, monkeypatch):
+        monkeypatch.setenv("ARK_SEEDANCE_MODEL", self.FLASH)
+        tool = SeedanceArkVideo()
+        for params in ({"prompt": "x"}, {"prompt": "x", "model_variant": "2.5-flash"}):
+            result = tool.dry_run({**params, "resolution": "480p"})
+            assert result["valid"], result.get("error")
+            assert result["model"] == self.FLASH
+            assert result["estimated_cost_cny"] == 2.2097
